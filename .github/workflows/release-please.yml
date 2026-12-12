@@ -19,7 +19,7 @@ jobs:
           private-key: ${{ secrets.TEA_POT_KEY }}
 
       - id: release
-        uses: GoogleCloudPlatform/release-please-action@v5.0.0
+        uses: GoogleCloudPlatform/release-please-action@v5.0.1
         with:
           token: ${{ steps.generate_token.outputs.token }}
           config-file: .github/release-please/config.json
