@@ -7,7 +7,8 @@ onnx-asr comes out. The aim is to support many kinds of model, live as well as
 from files, with AMD ROCm as the main GPU target. A lower word error rate is not
 the aim.
 
-**Proposed here:** seven steps, each its own pull request. The first four change
+**Agreed on 2026-12-25:** the seven steps below, each its own pull request.
+onnx-asr is replaced first, and new models wait until it is gone. The first four change
 no transcript on the CPU, and steps 2 to 4 prove it by exact comparison. The
 fifth deletes onnx-asr. New models start at the sixth. Overall size:
 Chonkadonk (L).
@@ -268,8 +269,9 @@ branch and this work don't wait for each other.
 
 Adds the interface and wraps today's onnx-asr model in it. Replaces the
 `family` checks and renames the catalogue key. onnx-asr still does all the work,
-so any difference in output is a bug in the wrapping. The stream comes later,
-with the live endpoint, but the interface has its place from the start.
+so any difference in output is a bug in the wrapping. The interface includes
+`open_stream()` from the start, so live text needs no second redesign. What sits
+behind it comes with the live endpoint.
 
 ### 3. Parakeet
 
@@ -406,9 +408,9 @@ the file can't do. The same question goes on the checklist for every new export.
   the model's own code before it enters the catalogue. A pinned commit can also
   vanish: parakeet-v2's did (#135).
 
-## Open question
+## Staying on onnx-asr 0.12.0
 
-**Should #134 (onnx-asr 0.13.0) merge?** Recommended: no. Its new tables change
-some int8 and Whisper words, and one 4 s whisper-tiny clip loses five. We use
-none of what 0.13.0 adds, apart from the fp16 clamp, which step 3 brings anyway.
-Staying on 0.12.0 until step 5 keeps today's output throughout.
+**#134 (onnx-asr 0.13.0) doesn't merge.** Its new tables change some int8 and
+Whisper words, and one 4 s whisper-tiny clip loses five. We use none of what
+0.13.0 adds, apart from the fp16 clamp, which step 3 brings anyway. Staying on
+0.12.0 until step 5 keeps today's output throughout.
