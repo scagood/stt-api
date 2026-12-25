@@ -2,16 +2,15 @@
 
 Written 2026-12-25 against main `2104e32`.
 
-**Decided:** the service gets its own code for each kind of speech model, and
-onnx-asr comes out. The aim is to support many kinds of model, live as well as
-from files, with AMD ROCm as the main GPU target. A lower word error rate is not
-the aim.
+**Decided:** the service gets its own interface for every kind of speech model,
+and its own code for Parakeet and Whisper. The aim is to support many kinds of
+model, live as well as from files, with AMD ROCm as the main GPU target. A lower
+word error rate is not the aim.
 
-**Agreed on 2026-12-25:** the seven steps below, each its own pull request.
-onnx-asr is replaced first, and new models wait until it is gone. The first four change
-no transcript on the CPU, and steps 2 to 4 prove it by exact comparison. The
-fifth deletes onnx-asr. New models start at the sixth. Overall size:
-Chonkadonk (L).
+**Agreed on 2026-12-25:** the steps below, each its own pull request. The first
+four change no transcript on the CPU, and steps 2 to 4 prove it by exact
+comparison. The fifth is a decision: whether onnx-asr goes, or stays behind the
+interface for other models. New models wait for it. Overall size: Chonkadonk (L).
 
 | # | Pull request | Size | Output check |
 |---|---|---|---|
@@ -19,7 +18,7 @@ Chonkadonk (L).
 | 2 | Our own model interface, with onnx-asr behind it | Plucky Sprat (S) | Identical responses, Parakeet and Whisper |
 | 3 | Our own Parakeet driver | Middling Chonk (M) | Identical tokens, times and log-probabilities |
 | 4 | Our own Whisper driver | Middling Chonk (M) | Identical token ids and text |
-| 5 | Remove onnx-asr | Itsy (XS) | Saved results from steps 3 and 4 |
+| 5 | [Decide](#5-decide-whether-onnx-asr-goes), then remove onnx-asr or keep it as one backend | Itsy (XS) | Saved results from steps 3 and 4 |
 | 6 | Bark 3.0 Pro, the first new model | Itsy (XS) | Matches the model's reference code |
 | 7+ | A second runtime, chosen on the R9700, then one new kind at a time | Hefty Wodge (L) | Matches each model's reference code |
 
@@ -294,11 +293,34 @@ Our own features, tokenizer decoding, language detection and cached decoding
 loop. On CUDA, keep the cache on the device between steps, as onnx-asr does. On
 the R9700, Whisper stays on the CPU until step 7.
 
-### 5. Remove onnx-asr
+### 5. Decide whether onnx-asr goes
 
-Drops the requirement and its CI contract job. By then only tests use it, as the
-reference to compare against. Its results are saved as fixtures first, so later
-changes are still checked against them.
+By now Parakeet and Whisper no longer use it. scagood has left this decision to
+Claude, to be made once steps 3 and 4 are done.
+
+| | Remove it | Keep it as one backend |
+|---|---|---|
+| What we gain | One less library. Every ONNX model can use the R9700 through our own session code | Models it already runs need no driver from us, such as GigaAM and Canary |
+| What we pay | We write a driver for each kind we add | It makes its own sessions, so its models run on the CPU on an R9700 host. We keep following its internals |
+
+Either way, an upgrade can no longer change Parakeet's or Whisper's words.
+
+**What settles it:**
+
+1. **Do our drivers match?** Exact equality for every model and precision in the
+   catalogue, and no slower. If one can't match, that model stays on onnx-asr until
+   it can.
+2. **Do we want a model that only onnx-asr runs, and how much code is it?** A driver
+   that reuses the Parakeet loop is small. A new loop is not.
+3. **Can its models reach the R9700?** Try one with its encoder swapped for the
+   fixed-length wrapper, without touching its internals.
+
+**As things stand, removing it looks right.** Our drivers have to run on the
+R9700, and the third answer is probably no. That is a guess until it is tried.
+
+If it goes, the requirement and its CI contract job go too, and its results are
+saved as fixtures first, so later changes are still checked against them. If it
+stays, only the models behind it use it.
 
 ### 6 and 7. New models
 
@@ -357,10 +379,32 @@ None of these four streams by itself, so live text comes from
 | [Nemotron 3.5 streaming 0.6B](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) | Transducer | OpenMDW-1.1 | 80 ms to 1.12 s chunks | Fixed-size chunks may suit MIGraphX; ggml also lists it |
 | [Voxtral Mini 4B Realtime](https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602) | Speech LLM | Apache-2.0 | Under 500 ms | ggml or vLLM |
 | [Parakeet Unified 0.6B](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) | Transducer, English | NVIDIA open model licence | Set by chunk size | Not checked |
+| [GigaAM v4](https://huggingface.co/ai-sage/GigaAM-v4), [Multilingual v2](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2) | Transducer | MIT | 160, 320 or 640 ms | See [below](#models-new-in-onnx-asr-0130) |
 | Moonshine Streaming | Encoder-decoder | Not checked | Not checked | ggml lists it |
 
-Nemotron is the closest to what we have: a transducer, with 40 locales. The live
-design decides whether one of these joins the catalogue, and when.
+Nemotron and GigaAM are the closest to what we have, because both are transducers.
+The live design decides whether one of these joins the catalogue, and when.
+
+### Models new in onnx-asr 0.13.0
+
+Rated from their model cards. None has been run here.
+
+| Model | Languages | Licence | Streams | R9700 route | Word times | Verdict |
+|---|---|---|---|---|---|---|
+| [GigaAM Multilingual v2](https://huggingface.co/istupakov/gigaam-multilingual-v2-onnx), 776M | 21, with English | MIT | **Yes**, in its own package. onnx-asr's files are the offline version; it can export a streaming ONNX | Encoder may suit MIGraphX, not tried; GGUF files exist | From its tokens | **The find here.** Try it beside Nemotron for live use |
+| [GigaAM v4](https://huggingface.co/istupakov/gigaam-v4-onnx), 238M | Russian, English | MIT | **Yes**, the same way | The same | From its tokens | Smallest that streams; good if English is enough |
+| [Orukeet](https://huggingface.co/oruk/orukeet), 627M | 25, as Parakeet v3 | CC-BY-SA-4.0 | No | Its ONNX file is int8 only, which MIGraphX can't be expected to load; GGUF and PyTorch versions exist | From its tokens | A Parakeet v3 fine-tune, so the step 3 driver runs it. Little new |
+| [Vosk Tajik](https://huggingface.co/alphacep/vosk-model-tajik) | Tajik | Apache-2.0 | No | Not checked | From its tokens | Only if Tajik is wanted; GigaAM covers it |
+| Wav2Vec2 and XLS-R | Depends on the model | Varies | No | Encoder only. wav2vec2-base already loads in MIGraphX | From the frames | A kind, not one model. `aligner.py` already runs it |
+
+onnx-asr's documentation also lists
+[Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx)
+(CC-BY-4.0), another Parakeet v3 fine-tune. Its ONNX files are already hosted, in
+fp32 and int8, which Bark's are not. It doesn't stream.
+
+By GigaAM's own figures, streaming costs it words: English error rises from 5.42%
+to 7.48% for Multilingual v2 at 640 ms. For GigaAM v4 it rises from 7.28% to
+8.49%, against 9.51% for Nemotron at 1.12 s.
 
 Later, or not now:
 
@@ -402,8 +446,8 @@ the file can't do. The same question goes on the checklist for every new export.
 
 - **The R9700 is unproven** for every model here until it runs on the card.
 - **A second runtime is a second set of faults.** That is why step 7 takes one.
-- **We maintain the drivers.** Fixes made in onnx-asr no longer arrive by
-  themselves. What we use of it is small and rarely changes.
+- **We maintain the drivers.** Fixes made in onnx-asr no longer reach Parakeet and
+  Whisper by themselves. What we use of it is small and rarely changes.
 - **Community exports vary.** Pin each by commit, as now, and compare each with
   the model's own code before it enters the catalogue. A pinned commit can also
   vanish: parakeet-v2's did (#135).
@@ -411,6 +455,7 @@ the file can't do. The same question goes on the checklist for every new export.
 ## Staying on onnx-asr 0.12.0
 
 **#134 (onnx-asr 0.13.0) doesn't merge.** Its new tables change some int8 and
-Whisper words, and one 4 s whisper-tiny clip loses five. We use none of what
-0.13.0 adds, apart from the fp16 clamp, which step 3 brings anyway. Staying on
-0.12.0 until step 5 keeps today's output throughout.
+Whisper words, and one 4 s whisper-tiny clip loses five. Staying on 0.12.0 until
+step 5 keeps today's output throughout. The fp16 clamp it adds comes with step 3,
+and its new models wait for step 5. If onnx-asr stays, it can move to a newer
+version then.
