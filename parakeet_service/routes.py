@@ -94,7 +94,7 @@ def _clean_text(text: str) -> str:
         return ""
     text = text.replace("\u2581", " ").strip()
     text = re.sub(r"\s+", " ", text)
-    # onnx_asr drops the space before any non-word character, meaning to join
+    # _decoded drops the space before any non-word character, meaning to join
     # punctuation, and so glues currency to the word before: "was\u00a31.10".
     text = re.sub(r"(?<=[^\W\d_])(?=[$\u00a3\u20ac])", " ", text)
     # A space before an apostrophe is kept: it opens a word ("the '80s",
@@ -144,9 +144,8 @@ def _segments_to_vtt(segments: Sequence[Dict[str, Any]]) -> str:
 
 def _extract(result: Any) -> Dict[str, Any]:
     tokens = [str(token) for token in (getattr(result, "tokens", []) or [])]
-    # onnx_asr joins tokens into text by the same rule, except that it glues a
-    # word opening with an apostrophe to the one before ("the'80s"): rebuilt
-    # from the tokens, it keeps that space. Whisper has text only.
+    # Rebuilt from the tokens, not onnx_asr's own text: since 0.13 that keeps
+    # every space, also one before punctuation. Whisper has text only.
     text = _clean_text(_decoded(tokens) if tokens else getattr(result, "text", str(result)))
     raw_timestamps = list(getattr(result, "timestamps", []) or [])
     if tokens and len(raw_timestamps) != len(tokens):
@@ -546,15 +545,15 @@ def _group_words(info: Dict[str, Any]) -> List[Tuple[str, float, float]]:
     return [(word, timestamps[first], timestamps[last]) for word, first, last in _word_spans(info["tokens"])]
 
 
-# How a result's tokens join into its text. As in onnx_asr, the leading space
-# and any space before a non-word character go, but not before an apostrophe:
+# How a result's tokens join into its text. The leading space and any space
+# before a non-word character go, but not before an apostrophe:
 # a word marker there opens a word ("the '80s", "'cause"); contractions carry
 # none ("don't").
 _DECODE_SPACE = re.compile(r"\A\s|(\s)(?=\b|')|\s\B")
 
 
 def _decoded(tokens: Sequence[str]) -> str:
-    """The text of `tokens`: onnx_asr's, but for a space before an apostrophe."""
+    """The text of `tokens`, joined by _DECODE_SPACE."""
     text = "".join(token.replace("\u2581", " ") for token in tokens)
     return _DECODE_SPACE.sub(lambda match: " " if match.group(1) else "", text)
 
@@ -647,8 +646,8 @@ def _kept_at(
 
 def _trimmed(prepared: _PreparedAudio, results: Sequence[Any]) -> List[Any]:
     """Each piece's result cut back to its own range: the words that start in
-    it, timed from its start, with its text rebuilt from their tokens as
-    onnx_asr builds it. The context either side (plan_chunks) is decoded only
+    it, timed from its start, with its text rebuilt from their tokens
+    (_decoded). The context either side (plan_chunks) is decoded only
     so that the piece's edge words are not ones Parakeet makes up as its input
     ends (#68); the words in it are the neighbours'. Near a cut with context
     across it, each word both pieces heard is kept by one of them (_seam), so

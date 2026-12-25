@@ -802,14 +802,14 @@ async def test_issue_93_whisper_keeps_apostrophe_led_words_apart(calls):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("response_format", ["verbose_json", "srt"])
 async def test_issue_93_parakeet_keeps_a_word_opening_with_an_apostrophe_apart(calls, response_format):
-    # Parakeet v3 has a "▁'" token, and onnx_asr's text glues the word it opens
-    # to the one before; a contraction's "'" carries no marker and stays joined.
+    # Parakeet v3 has a "▁'" token, and onnx_asr's text before 0.13 glued the word
+    # it opens to the one before; a contraction's "'" carries no marker and stays joined.
     tokens = [" I", " loved", " the", " '", "8", "0", "s", " '", "cause", " don", "'", "t", " stop", "."]
 
     class Worker:
         async def submit_many(self, pieces, _model_name):
             return [SimpleNamespace(
-                text="I loved the'80s'cause don't stop.",  # as onnx_asr joins `tokens`
+                text="I loved the'80s'cause don't stop.",  # as onnx_asr 0.12 joined `tokens`
                 tokens=tokens, timestamps=[0.1 * i for i in range(len(tokens))],
             ) for _ in pieces]
 

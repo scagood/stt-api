@@ -35,9 +35,9 @@ VARIANTS = [
 
 @pytest.mark.parametrize("onnx_asr_type, files", VARIANTS)
 def test_every_catalog_variant_fills_every_role_its_model_reads(onnx_asr_type, files):
-    model_type = m._onnx_asr_model_type(onnx_asr_type)
-    by_role = m._files_by_role(model_type, {name: name for name in files})
-    assert set(by_role) >= set(model_type._get_model_files(None))
+    spec = m._onnx_asr_spec(onnx_asr_type)
+    by_role = m._files_by_role(spec, {name: name for name in files})
+    assert set(by_role) >= set(spec.file_patterns(None))
 
 
 def _graph(path, inputs, outputs):
@@ -85,3 +85,4 @@ def test_builds_each_model_type_from_files_outside_one_folder(tmp_path, onnx_asr
     files = _fake_files(tmp_path, onnx_asr_type, names)
     asr = m._build_asr(onnx_asr_type, files, ["CPUExecutionProvider"], None)
     assert hasattr(asr, "recognize") and hasattr(asr, "with_timestamps")
+    assert asr.asr.clamp_encoder_out_lens is True  # an attribute onnx-asr's decoder reads

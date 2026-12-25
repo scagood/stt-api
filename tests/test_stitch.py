@@ -95,7 +95,7 @@ def test_second_chunk_words_use_chunk_offset():
 
 def test_lone_word_marker_before_digits_and_currency_starts_a_word():
     # Parakeet v3 tokens, verbatim: the marker comes alone before "£" and digits,
-    # and onnx_asr's text join has already dropped the space before the "£".
+    # and the text join drops the space before the "£".
     result = SimpleNamespace(
         text="The coffee was£1.10 in 2005.",
         tokens=[" The", " co", "ff", "ee", " was", " ", "£", "1", ".", "1", "0", " in", " ", "2", "0", "0", "5", "."],
@@ -317,7 +317,7 @@ def test_a_word_at_a_cut_is_kept_once_beside_a_piece_decoded_without_context():
     assert [s["segment"] for s in segments] == ["one", "two three"]
 
 
-def test_trimmed_text_is_rebuilt_as_onnx_asr_joins_it():
+def test_trimmed_text_is_rebuilt_from_its_tokens():
     # "So" is in the context before the range; the lone marker before "£" stays with its word
     result = SimpleNamespace(
         text="So it was£1.10.",

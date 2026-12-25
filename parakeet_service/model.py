@@ -270,34 +270,38 @@ def _build_asr(onnx_asr_type: str, files: Dict[str, Any], providers, sess_option
     """onnx_asr.load_model() for files that aren't in one folder: what its
     Manager.create_asr() does, with the files handed over by role instead of
     found by globbing a directory. Leans on onnx-asr internals (the resolver's
-    model types, Manager's factories); tests/test_onnx_asr_contract.py checks
+    model specs, Manager's factories); tests/test_onnx_asr_contract.py checks
     them against the installed onnx-asr.
     """
-    from onnx_asr.loader import Manager
+    from onnx_asr.manager import Manager
     from onnx_asr.onnx import update_onnx_providers
 
-    model_type = _onnx_asr_model_type(onnx_asr_type)
-    manager = Manager(sess_options, providers)
+    spec = _onnx_asr_spec(onnx_asr_type)
+    manager = Manager({"sess_options": sess_options, "providers": providers})
     config = update_onnx_providers(
-        manager.default_onnx_config, excluded_providers=model_type._get_excluded_providers()
+        manager.default_onnx_config, excluded_providers=spec.model_type._get_excluded_providers()
     )
-    by_role = _files_by_role(model_type, files)
-    return manager._create_asr_adapter(model_type(by_role, manager._create_preprocessor, config))
+    asr = spec.model_type(_files_by_role(spec, files), manager._create_preprocessor, config)
+    # create_asr() sets this for fp16, whose encoder can report more frames than
+    # it returns: decoding past the last one fails. No effect on a right length.
+    asr.clamp_encoder_out_lens = True
+    return manager._create_asr_adapter(asr)
 
 
-def _onnx_asr_model_type(onnx_asr_type: str):
-    """The onnx-asr model class for a models.yaml onnx_asr_type."""
-    from onnx_asr.loader import create_asr_resolver
+def _onnx_asr_spec(onnx_asr_type: str):
+    """onnx-asr's ModelSpec for a models.yaml onnx_asr_type: the model class
+    (model_type) and the files it reads (file_patterns)."""
+    from onnx_asr.model_specs import create_asr_resolver
 
-    # The resolver only picks the class here: a type name it knows never
+    # The resolver only looks the spec up here: a type name it knows never
     # reaches the directory or the hub, so any path will do.
-    return create_asr_resolver(onnx_asr_type, ".", offline=True).model_type
+    return create_asr_resolver(onnx_asr_type, local_dir=".", offline=True).model_spec
 
 
-def _files_by_role(model_type, files: Dict[str, Any]) -> Dict[str, Any]:
+def _files_by_role(spec, files: Dict[str, Any]) -> Dict[str, Any]:
     """`files` (keyed by the names onnx-asr expects) keyed by the role the
     model class reads each from, matched as its resolver globs a directory."""
-    patterns = model_type._get_model_files(None)
+    patterns = dict(spec.file_patterns(None))
     if "config.json" in files:
         patterns["config"] = "config.json"
     by_role = {}
@@ -305,7 +309,7 @@ def _files_by_role(model_type, files: Dict[str, Any]) -> Dict[str, Any]:
         matches = [n for n in files if PurePosixPath(n).full_match(pattern)]
         if len(matches) != 1:
             raise ValueError(
-                f"{model_type.__name__} needs exactly one file matching {pattern!r} for "
+                f"{spec.model_type.__name__} needs exactly one file matching {pattern!r} for "
                 f"{role!r}; models.yaml gives {matches or 'none'}"
             )
         by_role[role] = files[matches[0]]
@@ -378,7 +382,7 @@ def _load(key: str, with_timestamps: bool):
                 "session.model_external_initializers_file_folder_path", data_dir
             )
         model = _build_asr(config["onnx_asr_type"], files, providers, session_options)
-        # Verified on onnx_asr 0.12.0 (whisper-tiny): .with_timestamps() works
+        # Verified on onnx_asr 0.13.0 (whisper-tiny): .with_timestamps() works
         # for Whisper, but the standard onnx-community/whisper-* repos carry no
         # alignment heads, so it returns empty tokens/timestamps — text only.
         # The token/timestamp shape _stitch consumes is Parakeet TDT's anyway,
