@@ -1,6 +1,6 @@
 {
   "release-type": "simple",
-  "commit-search-depth": 100,
+  "commit-search-depth": 300,
   "release-search-depth": 100,
   "separate-pull-requests": true,
   "include-component-in-tag": false,
