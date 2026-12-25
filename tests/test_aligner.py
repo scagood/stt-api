@@ -12,7 +12,7 @@ import pytest
 
 from fastapi import HTTPException
 
-from parakeet_service import aligner, model, routes
+from parakeet_service import aligner, model, providers, routes
 from parakeet_service.config import ORT_INTRA_THREADS, TARGET_SR
 
 BLANK, A, B, C, SEP = 0, 1, 2, 3, 4
@@ -627,8 +627,8 @@ def _fake_hub(monkeypatch, download):
 def test_failed_load_is_retried_after_a_cooldown(monkeypatch, tmp_path):
     download = _Download(tmp_path, fail_times=1)
     _fake_hub(monkeypatch, download)
-    monkeypatch.setattr(aligner.ort, "InferenceSession", lambda *a, **k: "session", raising=False)
-    monkeypatch.setattr(aligner, "_build_sess_options", lambda *a, **k: None)
+    monkeypatch.setattr(providers.ort, "InferenceSession", lambda *a, **k: "session", raising=False)
+    monkeypatch.setattr(aligner, "build_sess_options", lambda *a, **k: None)
     now = [1000.0]
     monkeypatch.setattr(aligner.time, "monotonic", lambda: now[0])
 
@@ -644,8 +644,8 @@ def test_failed_load_is_retried_after_a_cooldown(monkeypatch, tmp_path):
 def test_aligners_share_the_model_cache_cap(monkeypatch, tmp_path):
     _fake_hub(monkeypatch, _Download(tmp_path, fail_times=0))
     (tmp_path / "tokens.txt").write_text("<s> 0\n  1\n", encoding="utf-8")
-    monkeypatch.setattr(aligner.ort, "InferenceSession", lambda *a, **k: object(), raising=False)
-    monkeypatch.setattr(aligner, "_build_sess_options", lambda *a, **k: None)
+    monkeypatch.setattr(providers.ort, "InferenceSession", lambda *a, **k: object(), raising=False)
+    monkeypatch.setattr(aligner, "build_sess_options", lambda *a, **k: None)
     monkeypatch.setattr(aligner, "MODEL_CACHE_SIZE", 1)
     int8 = aligner._load("wav2vec2-base-960h", "int8")
     assert aligner._load("wav2vec2-base-960h", "int8") is int8  # a hit keeps it
@@ -659,8 +659,8 @@ def test_aligners_share_the_model_cache_cap(monkeypatch, tmp_path):
 def test_aligners_unused_for_the_idle_timeout_are_evicted(monkeypatch, tmp_path):
     _fake_hub(monkeypatch, _Download(tmp_path, fail_times=0))
     (tmp_path / "tokens.txt").write_text("<s> 0\n  1\n", encoding="utf-8")
-    monkeypatch.setattr(aligner.ort, "InferenceSession", lambda *a, **k: object(), raising=False)
-    monkeypatch.setattr(aligner, "_build_sess_options", lambda *a, **k: None)
+    monkeypatch.setattr(providers.ort, "InferenceSession", lambda *a, **k: object(), raising=False)
+    monkeypatch.setattr(aligner, "build_sess_options", lambda *a, **k: None)
     now = [1000.0]
     monkeypatch.setattr(aligner.time, "monotonic", lambda: now[0])
     english = aligner._load("wav2vec2-base-960h", "int8")
@@ -688,8 +688,8 @@ def test_idle_aligners_are_torn_down_outside_the_cache_lock(monkeypatch, tmp_pat
         weakref.finalize(made, lambda: held.append(aligner._lock.locked()))
         return made
 
-    monkeypatch.setattr(aligner.ort, "InferenceSession", session, raising=False)
-    monkeypatch.setattr(aligner, "_build_sess_options", lambda *a, **k: None)
+    monkeypatch.setattr(providers.ort, "InferenceSession", session, raising=False)
+    monkeypatch.setattr(aligner, "build_sess_options", lambda *a, **k: None)
     aligner._load("wav2vec2-base-960h", "int8")
     assert aligner.evict_idle(0) == ["wav2vec2-base-960h:int8"]
     assert held == [False]  # gone, and not while every aligner hit waited on it
@@ -707,8 +707,8 @@ def _held_download(monkeypatch, tmp_path):
         return hub(repo, filename, revision)
 
     _fake_hub(monkeypatch, download)
-    monkeypatch.setattr(aligner.ort, "InferenceSession", lambda *a, **k: object(), raising=False)
-    monkeypatch.setattr(aligner, "_build_sess_options", lambda *a, **k: None)
+    monkeypatch.setattr(providers.ort, "InferenceSession", lambda *a, **k: object(), raising=False)
+    monkeypatch.setattr(aligner, "build_sess_options", lambda *a, **k: None)
     return hub, started, release
 
 
@@ -760,8 +760,8 @@ def test_concurrent_first_loads_of_an_aligner_download_it_once(monkeypatch, tmp_
 def test_a_vocab_without_the_catalogs_tokens_is_a_failed_load(monkeypatch, tmp_path):
     _fake_hub(monkeypatch, _Download(tmp_path, fail_times=0))
     (tmp_path / "vocab.json").write_text('{"<pad>": 0}')  # no "|"
-    monkeypatch.setattr(aligner.ort, "InferenceSession", lambda *a, **k: object(), raising=False)
-    monkeypatch.setattr(aligner, "_build_sess_options", lambda *a, **k: None)
+    monkeypatch.setattr(providers.ort, "InferenceSession", lambda *a, **k: object(), raising=False)
+    monkeypatch.setattr(aligner, "build_sess_options", lambda *a, **k: None)
     assert aligner.for_chunk(np.zeros(16000), "en", "wav2vec2-base-960h") is None  # not a 500
     assert aligner.status()["wav2vec2-base-960h:int8"] == "failed"
 
@@ -769,8 +769,8 @@ def test_a_vocab_without_the_catalogs_tokens_is_a_failed_load(monkeypatch, tmp_p
 def test_aligner_session_uses_its_own_threads_without_spinning(monkeypatch, tmp_path):
     _fake_hub(monkeypatch, _Download(tmp_path, fail_times=0))
     built = []
-    monkeypatch.setattr(aligner, "_build_sess_options", lambda *a, **k: built.append((a, k)))
-    monkeypatch.setattr(aligner.ort, "InferenceSession", lambda *a, **k: "session", raising=False)
+    monkeypatch.setattr(aligner, "build_sess_options", lambda *a, **k: built.append((a, k)))
+    monkeypatch.setattr(providers.ort, "InferenceSession", lambda *a, **k: "session", raising=False)
     aligner._load("wav2vec2-base-960h", "int8")
     assert built == [((aligner.ALIGN_THREADS,), {"spinning": False})]
 
@@ -781,23 +781,23 @@ def _variant(quant):
 
 def _a_gpu(monkeypatch, use_gpu="auto"):
     """A host whose models resolve to CUDA (with PARAKEET_USE_GPU=`use_gpu`)."""
-    monkeypatch.setattr(model, "_preload_cuda_libraries", lambda: True)
+    monkeypatch.setattr(providers, "preload_cuda_libraries", lambda: True)
     monkeypatch.setattr(
-        model.ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"], raising=False
+        providers.ort, "get_available_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"], raising=False
     )
-    monkeypatch.setattr(model, "USE_GPU", use_gpu)
+    monkeypatch.setattr(providers, "USE_GPU", use_gpu)
 
 
 def test_aligners_run_on_the_gpu_when_the_models_do_unless_cpu_only(monkeypatch):
     _a_gpu(monkeypatch)
     assert _variant("int8")["cpu_only"]  # no CUDA kernels for its 8-bit ops
     assert aligner._providers(_variant("int8")) == ["CPUExecutionProvider"]
-    assert aligner._providers(_variant("fp16")) == aligner._providers(_variant("fp32")) == model._resolve_providers()
+    assert aligner._providers(_variant("fp16")) == aligner._providers(_variant("fp32")) == providers.resolve_providers()
     assert aligner._providers(_variant("fp16"))[0][0] == "CUDAExecutionProvider"
     monkeypatch.setattr(aligner, "ALIGN_GPU", False)  # PARAKEET_ALIGN_GPU=false: all on the CPU
     assert aligner._providers(_variant("fp16")) == ["CPUExecutionProvider"]
     monkeypatch.setattr(aligner, "ALIGN_GPU", True)
-    monkeypatch.setattr(model, "USE_GPU", "false")
+    monkeypatch.setattr(providers, "USE_GPU", "false")
     assert aligner._providers(_variant("fp16")) == ["CPUExecutionProvider"]
 
 
@@ -822,13 +822,13 @@ def _gpu_loader(monkeypatch, tmp_path, bound):
     _fake_hub(monkeypatch, _Download(tmp_path, fail_times=0))
     made = []
     monkeypatch.setattr(aligner, "_providers", lambda variant: [("CUDAExecutionProvider", {}), "CPUExecutionProvider"])
-    monkeypatch.setattr(aligner, "_build_sess_options", lambda *a, **k: None)
+    monkeypatch.setattr(aligner, "build_sess_options", lambda *a, **k: None)
 
     def session(*_args, **kwargs):
         made.append(kwargs["providers"])
         return _BoundSession(bound)
 
-    monkeypatch.setattr(aligner.ort, "InferenceSession", session, raising=False)
+    monkeypatch.setattr(providers.ort, "InferenceSession", session, raising=False)
     return made
 
 
@@ -861,7 +861,7 @@ def test_an_aligner_that_cannot_have_the_gpu_fails_before_downloading(monkeypatc
     def unavailable():
         raise RuntimeError("PARAKEET_USE_GPU=true but CUDAExecutionProvider is unavailable")
 
-    monkeypatch.setattr(aligner, "_resolve_providers", unavailable)
+    monkeypatch.setattr(aligner, "resolve_providers", unavailable)
     # The model's word times, not a 500; and no download (the hermetic fixture checks).
     assert aligner.for_chunk(np.zeros(16000), "en", "wav2vec2-base-960h", "fp16") is None
     assert aligner.status()["wav2vec2-base-960h:fp16"] == "failed"
@@ -880,11 +880,11 @@ def test_parakeet_session_options_are_unchanged_by_default(monkeypatch):
         ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL="sequential"),
         GraphOptimizationLevel=SimpleNamespace(ORT_ENABLE_ALL="all"),
     )
-    monkeypatch.setattr(model, "ort", fake_ort)
-    options = model._build_sess_options()
+    monkeypatch.setattr(providers, "ort", fake_ort)
+    options = providers.build_sess_options()
     assert options.intra_op_num_threads == ORT_INTRA_THREADS
     assert options.entries["session.intra_op.allow_spinning"] == "1"
-    assert model._build_sess_options(3, spinning=False).entries[
+    assert providers.build_sess_options(3, spinning=False).entries[
         "session.intra_op.allow_spinning"
     ] == "0"
 

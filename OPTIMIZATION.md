@@ -90,7 +90,7 @@ identify bottlenecks with evidence:
 - **FastAPI + uvicorn**: removes Flask's per-thread blocking model and
   makes the audio pipeline async-friendly without changing the
   OpenAI-compatible response shape.
-- **CUDA preload + provider validation** (`parakeet_service/model.py`):
+- **CUDA preload + provider validation** (`parakeet_service/providers.py`, `model.py`):
   `onnxruntime-gpu` can list `CUDAExecutionProvider` even when the provider
   later fails to load cuDNN. The loader now calls `ort.preload_dlls()` and,
   when `PARAKEET_USE_GPU=true`, raises if the live encoder/decoder sessions
@@ -155,7 +155,8 @@ stt-api/
     ├── models.yaml              # Model and aligner catalog
     ├── audio.py                 # In-process decode (wave / single ffmpeg)
     ├── chunker.py               # Silero-VAD auto-chunking
-    ├── model.py                 # ORT session options, providers, cache
+    ├── providers.py             # Where ORT sessions run: options, CUDA or CPU
+    ├── model.py                 # Model loading and cache
     ├── batchworker.py           # InferencePool (CPU) + BatchWorker (GPU)
     ├── aligner.py               # CTC forced alignment for word timestamps
     ├── spoken.py                # Spoken-form numbers, money and units

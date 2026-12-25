@@ -35,7 +35,7 @@ def _hermetic_aligner(monkeypatch):
     aligner.for_chunk, or the hub as test_aligner's loader tests do): it would
     download ~95 MB or quietly load a cached model, so a test that does fails.
     Load state starts empty, so no test sees another's failed or faked load."""
-    from parakeet_service import aligner
+    from parakeet_service import aligner, providers
 
     reached = []
 
@@ -46,7 +46,7 @@ def _hermetic_aligner(monkeypatch):
     monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(hf_hub_download=download))
     # CI's onnxruntime stub has no InferenceSession: without one the loader
     # fails before its download, and this guard would never see it.
-    monkeypatch.setattr(aligner.ort, "InferenceSession", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(providers.ort, "InferenceSession", lambda *a, **k: None, raising=False)
     monkeypatch.setattr(aligner, "_loaded", OrderedDict())
     monkeypatch.setattr(aligner, "_failed_at", {})
     monkeypatch.setattr(aligner, "_loading", {})
