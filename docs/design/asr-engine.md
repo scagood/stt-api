@@ -102,8 +102,8 @@ class Result:                       # the shape routes.py already reads
 
 @dataclass
 class Partial:
-    settled: str                    # won't change again
-    tentative: str                  # may still change
+    settled: str                    # the turn so far that won't change again
+    tentative: str                  # the rest of it, which may
 
 
 @dataclass
@@ -115,7 +115,7 @@ class Traits:                       # stated by the driver, not guessed from a n
     batching: Literal["any", "equal_lengths", "one"]
     may_pad: bool                   # see "Padding and batches"
     takes_prefix: bool              # can carry on from text it already gave
-    streams: bool                   # built for streaming
+    streams: bool                   # built for streaming; the API reports it
 ```
 
 `Audio` is 16 kHz mono float32. `may_pad` and `batching` belong to the model file as
@@ -148,9 +148,15 @@ the audio, decodes the unsettled part again every so often through
   all the audio so far every 2 s, with its earlier text as the prefix, less the last
   5 tokens. The package offers it only through vLLM (checked in `qwen-asr` 0.0.6).
   Our wrapper does the same with any runtime that accepts a prefix.
-- **The live endpoint never asks which sort it has.** It sees `feed()` and
-  `Partial`. How often to decode, when text settles and where a turn ends belong to
-  the live design.
+- **One stream is one turn.** The endpoint opens a stream when speech starts and
+  finishes it when the turn ends, so a driver never looks for the end of a turn and
+  its state stays small.
+- **`Partial` holds the whole turn so far**, not only what is new. `settled` only
+  ever grows at the end.
+- **`feed()` takes any number of samples** and keeps what doesn't fill a chunk. It
+  runs in a worker thread, never twice at once for one stream.
+- **The live design owns the rest**: the wrapper, how often it decodes, when text
+  settles and where a turn ends. That is `live-transcription.md`, on its way.
 - **Aligners stay out of it.** They need finished text.
 
 None of this has been run. How quickly each one shows text on the R9700 is for the
@@ -271,9 +277,8 @@ precision. `fbanks.npz` is copied **byte for byte**, with onnx-asr's MIT licence
 ### 4. Whisper
 
 Our own features, tokenizer decoding, language detection and cached decoding
-loop. On CUDA,
-keep the cache on the device between steps, as onnx-asr does. On the R9700,
-Whisper stays on the CPU until step 7.
+loop. On CUDA, keep the cache on the device between steps, as onnx-asr does. On
+the R9700, Whisper stays on the CPU until step 7.
 
 ### 5. Remove onnx-asr
 
@@ -331,8 +336,7 @@ shortlist: Cohere reports 4.97% average error against 6.72% for the March
 release, and the new one adds word times.
 
 None of these four streams by itself, so live text comes from
-[the wrapper](#live-text-from-every-kind). The
-models that do stream:
+[the wrapper](#live-text-from-every-kind). The models that do stream:
 
 | Model | Kind | Licence | Delay | R9700 route |
 |---|---|---|---|---|
