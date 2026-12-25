@@ -223,8 +223,20 @@ on both Vulkan and ROCm. Compare words against each model's reference code on th
 CPU, then speed and memory. If ggml loses words or is unstable, try PyTorch for
 ROCm. Take one, not both.
 
-**CUDA** keeps the support it has. Nobody can check it here, so these steps may
-change its output slightly without anyone seeing.
+### Keeping CUDA
+
+**CUDA stays, because it costs little here.** Parakeet and Whisper keep running
+on it through ONNX Runtime.
+
+| Part | What keeping it costs |
+|---|---|
+| Choosing CUDA, loading its libraries, its settings | Nothing new: it is one part of `providers.py`, and drivers never see it |
+| Whisper's cache on the GPU | About 15 lines, and the CPU runs the same ones |
+| onnx-asr's own feature graphs for CUDA | Not kept. They would be a second way to compute features. NumPy's may change a few words on CUDA |
+| New kinds from step 7 | **The one place it would hurt.** A second runtime needs its own CUDA build and checks, so step 7 is built for the R9700 and the CPU only |
+
+Nobody here can test CUDA, so these steps may change its output slightly without
+anyone seeing.
 
 ## What each kind of model needs
 
