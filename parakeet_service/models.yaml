@@ -88,6 +88,8 @@ models:
   #   int8  istupakov/parakeet-tdt-0.6b-v3-onnx  96a516af41686ac16739edcdf3f3292d8cab5789
   #         encoder-model.int8.onnx, decoder_joint-model.int8.onnx
   #   (each also vocab.txt and config.json from the same repo)
+  # Its encoders have no padding mask: a batch of clips of different lengths
+  # comes back as NaN, so those run one at a time (model._mixes_lengths).
   parakeet-v3:
     family: parakeet
     onnx_asr_type: nemo-conformer-tdt

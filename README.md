@@ -617,7 +617,7 @@ images already set the CPU or GPU ones (`PARAKEET_USE_GPU`, `PARAKEET_BATCHED`,
 | `PARAKEET_GPU_CUDNN_MAX_WORKSPACE` | `true` | let cuDNN use its largest workspace; `false` saves VRAM, maybe at some speed |
 | `PARAKEET_GPU_ARENA_EXTEND_STRATEGY` | `next_power_of_two` | how the CUDA arena grows; `same_as_requested` grows only by what is needed |
 | `PARAKEET_BATCHED` | on, unless `PARAKEET_USE_GPU=false` | micro-batch requests together (GPU); off runs parallel single requests (CPU) |
-| `PARAKEET_MAX_BATCH_SIZE` | `4` | largest micro-batch |
+| `PARAKEET_MAX_BATCH_SIZE` | `4` | largest micro-batch; a model that can't batch clips of different lengths (the built-in `parakeet-v3`) runs those one at a time |
 | `PARAKEET_MAX_BATCH_AUDIO_SECONDS` | `300` | most padded audio in one micro-batch: a batch pads every clip to its longest, so long chunks batch fewer at a time |
 | `PARAKEET_BATCH_WINDOW_MS` | `4` | how long to wait to fill a micro-batch |
 | `PARAKEET_ORT_INTRA_THREADS` | `1` on GPU; physical cores on CPU | ONNX Runtime threads per inference |
