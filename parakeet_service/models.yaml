@@ -81,11 +81,11 @@ models:
   # slow because its 8-bit MatMulNBits nodes fall back to CPU; fp16 output
   # drifting from fp32), put that precision back to what it was before #42
   # (onnx-asr's standard file names at the repo root):
-  #   fp32  istupakov/parakeet-tdt-0.6b-v3-onnx  8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce
+  #   fp32  istupakov/parakeet-tdt-0.6b-v3-onnx  96a516af41686ac16739edcdf3f3292d8cab5789
   #         encoder-model.onnx + encoder-model.onnx.data, decoder_joint-model.onnx
   #   fp16  grikdotnet/parakeet-tdt-0.6b-fp16    dc9871ec5ad84a420940077e76e8741b3609bf8b
   #         encoder-model.fp16.onnx, decoder_joint-model.fp16.onnx
-  #   int8  istupakov/parakeet-tdt-0.6b-v3-onnx  8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce
+  #   int8  istupakov/parakeet-tdt-0.6b-v3-onnx  96a516af41686ac16739edcdf3f3292d8cab5789
   #         encoder-model.int8.onnx, decoder_joint-model.int8.onnx
   #   (each also vocab.txt and config.json from the same repo)
   parakeet-v3:
