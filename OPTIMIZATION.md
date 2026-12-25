@@ -97,7 +97,10 @@ identify bottlenecks with evidence:
   do not actually bind to CUDA/TensorRT first.
 - **GPU micro-batching**: on RTX 3090 the fastest stable profile was FP32
   model `istupakov/parakeet-tdt-0.6b-v3-onnx` (the 1.x export) with `PARAKEET_BATCHED=1`,
-  `PARAKEET_MAX_BATCH_SIZE=4`, and `PARAKEET_BATCH_WINDOW_MS=4`.
+  `PARAKEET_MAX_BATCH_SIZE=4`, and `PARAKEET_BATCH_WINDOW_MS=4`. The export
+  2.0 serves instead (Olicorne's) has no padding mask and answers a batch of
+  different lengths with NaN, so those clips run one at a time: expect less
+  concurrent throughput from `parakeet-v3` than the table below.
 
 ### What did NOT work (and why)
 

@@ -86,3 +86,34 @@ async def test_batch_worker_caps_padded_audio_per_batch():
         assert sizes == [2, 1]
     finally:
         await worker.stop()
+
+
+class _Unmasked(_Model):
+    """As an export with no padding mask: a batch of mixed lengths is lost."""
+
+    mixes_lengths = False
+
+    def __init__(self):
+        self.calls = []
+
+    def recognize(self, value):
+        self.calls.append(len(value) if isinstance(value, list) else 1)
+        if isinstance(value, list) and len({item.size for item in value}) > 1:
+            return ["<unk>"] * len(value)
+        return super().recognize(value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sizes, calls", [([2, 4, 3], [1, 1, 1]), ([3, 3], [2])], ids=["mixed", "equal"]
+)
+async def test_batch_worker_never_pads_for_a_model_that_cannot_mix_lengths(sizes, calls):
+    model = _Unmasked()
+    worker = BatchWorker(lambda _name: model, max_batch=4, window_ms=20)
+    await worker.start()
+    try:
+        results = await worker.submit_many([np.ones(n, dtype=np.float32) for n in sizes], "a")
+        assert results == [float(n) for n in sizes]
+        assert model.calls == calls
+    finally:
+        await worker.stop()

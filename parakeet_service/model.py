@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # Import config before ONNX Runtime so thread-pool environment limits are active.
 from .config import (
+    BATCHED,
     GPU_ARENA_EXTEND_STRATEGY,
     GPU_CUDNN_ALGO_SEARCH,
     GPU_CUDNN_MAX_WORKSPACE,
@@ -312,6 +313,24 @@ def _files_by_role(model_type, files: Dict[str, Any]) -> Dict[str, Any]:
     return by_role
 
 
+def _mixes_lengths(asr) -> bool:
+    """Whether `asr` (an onnx-asr NeMo model) can hear clips of different
+    lengths in one batch, padded to the longest. An encoder exported without a
+    padding mask can't: Olicorne's parakeet-v3 (models.yaml) answers such a
+    batch with NaN for every clip, which decodes to a run of "<unk>". Asked of
+    the encoder itself, so it holds for any catalog's export."""
+    lengths = np.array([TARGET_SR, TARGET_SR // 2], dtype=np.int64)
+    waveforms = np.stack([warmup_waveform(1.0)] * 2)
+    waveforms[1, lengths[1]:] = 0.0
+    try:
+        encoded, encoded_lengths = asr._encode(*asr._preprocessor(waveforms, lengths))
+    except Exception as exc:
+        logger.warning("Trying a batch of two lengths failed: %s: %s", type(exc).__name__, exc)
+        return False
+    # Only the frames that are decoded: padding may hold anything.
+    return not any(np.isnan(row[:n]).any() for row, n in zip(encoded, encoded_lengths))
+
+
 def load_model(key: str, *, with_timestamps: bool = True):
     """Load (or return the cached) model for a variant_key() key."""
     cache_key = (key, with_timestamps)
@@ -388,6 +407,11 @@ def _load(key: str, with_timestamps: bool):
         if with_timestamps and config["family"] == "parakeet":
             model = model.with_timestamps()
         _validate_gpu_binding(key, model)
+        # Whisper pads every clip to its 30 s window, so its lengths never differ.
+        if BATCHED and config["family"] == "parakeet":
+            model.mixes_lengths = _mixes_lengths(model.asr)
+            if not model.mixes_lengths:
+                logger.info("%s can't batch clips of different lengths: they run one at a time", key)
     except Exception as exc:
         error = ModelLoadError(f"Model {key!r} could not be loaded: {type(exc).__name__}: {exc}")
         logger.exception("%s", error)
