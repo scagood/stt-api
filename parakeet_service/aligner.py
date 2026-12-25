@@ -17,7 +17,6 @@ from collections import OrderedDict
 from typing import Any, Callable, Container, Optional, Sequence
 
 import numpy as np
-import onnxruntime as ort
 
 from . import spoken
 from .config import (
@@ -29,7 +28,8 @@ from .config import (
     TARGET_SR,
     logger,
 )
-from .model import _build_sess_options, _check_gpu_binding, _resolve_providers, _runtime
+from .model import _check_gpu_binding, _runtime
+from .providers import build_sess_options, make_session, resolve_providers
 
 Span = tuple[float, float]
 Timed = tuple[float, float, float]  # start, end, score
@@ -221,9 +221,9 @@ _CPU = ["CPUExecutionProvider"]
 
 def _providers(variant: dict[str, Any]) -> list[Any]:
     """Where an aligner `variant` runs: on the GPU when the models resolve to it
-    (model._resolve_providers), else on the CPU. A variant the catalog marks
+    (providers.resolve_providers), else on the CPU. A variant the catalog marks
     cpu_only (int8) stays on the CPU, and PARAKEET_ALIGN_GPU=false keeps them all there."""
-    return _CPU if variant["cpu_only"] or not ALIGN_GPU else _resolve_providers()
+    return _CPU if variant["cpu_only"] or not ALIGN_GPU else resolve_providers()
 
 
 def _fetch(spec: dict[str, Any], variant: dict[str, Any], providers: list[Any]) -> tuple[Any, dict[str, int]]:
@@ -238,11 +238,11 @@ def _fetch(spec: dict[str, Any], variant: dict[str, Any], providers: list[Any]) 
     }
     # ponytail: the GPU path (fp16 and fp32 on a CUDA host) is untested (#54).
     # Expected: ~1.8 s per 30 s of audio on the CPU drops to tens of ms.
-    session = ort.InferenceSession(
+    session = make_session(
         files["model.onnx"],
         # Only word and spoken-number requests use it: no threads spinning between calls.
-        sess_options=_build_sess_options(ALIGN_THREADS, spinning=False),
-        providers=providers,
+        build_sess_options(ALIGN_THREADS, spinning=False),
+        providers,
     )
     vocab = _read_vocab(files)
     for token in (spec["blank"], spec["separator"]):

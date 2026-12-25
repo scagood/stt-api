@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from parakeet_service import model as m
+from parakeet_service import providers
 from parakeet_service.config import MODEL_CONFIGS
 
 pytest.importorskip("onnx_asr.loader")
@@ -126,7 +127,8 @@ def test_a_loaded_encoder_says_whether_it_can_mix_lengths(tmp_path, monkeypatch,
     files = _fake_files(tmp_path, "nemo-conformer-tdt", MODEL_CONFIGS["parakeet-v3"]["quantizations"]["fp16"]["files"])
     _encoder(files["encoder-model.onnx"], guarded)
     monkeypatch.setattr(m, "BATCHED", True)
-    monkeypatch.setattr(m, "USE_GPU", "false")
+    for module in (m, providers):
+        monkeypatch.setattr(module, "USE_GPU", "false")
     monkeypatch.setattr(m, "_model_files", lambda _variant: (files, None))
     model, _runtime = m._load("parakeet-v3:fp16", True)
     assert model.mixes_lengths is not guarded

@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from parakeet_service import batchworker, config, main, routes
+from parakeet_service import batchworker, config, main, providers, routes
 from parakeet_service import model as m
 
 
@@ -21,9 +21,9 @@ def _stub_loader(monkeypatch, tmp_path, cache_size, calls=None):
     monkeypatch.setattr(m, "_MODELS", OrderedDict())
     monkeypatch.setattr(m, "_RUNTIMES", {})
     monkeypatch.setattr(m, "_LOADING", {})
-    monkeypatch.setattr(m, "_resolve_providers", lambda: ["CPUExecutionProvider"])
+    monkeypatch.setattr(m, "resolve_providers", lambda: ["CPUExecutionProvider"])
     monkeypatch.setattr(m, "_validate_gpu_binding", lambda *a, **k: None)
-    monkeypatch.setattr(m, "_build_sess_options", lambda *a, **k: None)
+    monkeypatch.setattr(m, "build_sess_options", lambda *a, **k: None)
 
     def download(repo, path, revision):
         # Stands in for the HF cache: one file per (repo, revision, path), naming its source.
@@ -146,7 +146,7 @@ class _Session:
 def test_runtime_reports_a_cpu_fallback_when_cuda_was_asked_for(monkeypatch, tmp_path):
     _stub_loader(monkeypatch, tmp_path, cache_size=0)
     cuda = ("CUDAExecutionProvider", {})
-    monkeypatch.setattr(m, "_resolve_providers", lambda: [cuda, "CPUExecutionProvider"])
+    monkeypatch.setattr(m, "resolve_providers", lambda: [cuda, "CPUExecutionProvider"])
     monkeypatch.setattr(
         m, "_build_asr", lambda *a, **k: types.SimpleNamespace(_encoder=_Session("CPUExecutionProvider"))
     )
@@ -163,7 +163,7 @@ def test_runtime_reports_a_cpu_fallback_when_cuda_was_asked_for(monkeypatch, tmp
 
 def test_runtime_reports_cuda_and_forgets_evicted_models(monkeypatch, tmp_path):
     _stub_loader(monkeypatch, tmp_path, cache_size=1)
-    monkeypatch.setattr(m, "_resolve_providers", lambda: [("CUDAExecutionProvider", {})])
+    monkeypatch.setattr(m, "resolve_providers", lambda: [("CUDAExecutionProvider", {})])
     monkeypatch.setattr(
         m, "_build_asr", lambda *a, **k: types.SimpleNamespace(_encoder=_Session("CUDAExecutionProvider"))
     )
@@ -342,12 +342,12 @@ async def test_requests_waiting_on_a_first_load_do_not_hold_up_loaded_models(mon
 
 def test_preloading_cuda_does_not_take_the_model_lock(monkeypatch):
     held = []
-    monkeypatch.setattr(m, "USE_GPU", "auto")
-    monkeypatch.setattr(m, "_CUDA_PRELOADED", False)
+    monkeypatch.setattr(providers, "USE_GPU", "auto")
+    monkeypatch.setattr(providers, "_CUDA_PRELOADED", False)
     monkeypatch.setattr(
-        m.ort, "preload_dlls", lambda **_k: held.append(m._MODEL_LOCK._is_owned()), raising=False
+        providers.ort, "preload_dlls", lambda **_k: held.append(m._MODEL_LOCK._is_owned()), raising=False
     )
-    assert m._preload_cuda_libraries()
+    assert providers.preload_cuda_libraries()
     assert held == [False]
 
 
