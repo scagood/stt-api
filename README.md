@@ -878,7 +878,7 @@ models:
     quantizations:
       int8:
         repo: istupakov/parakeet-tdt-0.6b-v2-onnx
-        revision: "0bbb45a3365852604aef28b538a8f066f4ccaa85"
+        revision: "adf8a747f5575a5305f17542fba5c695b2adea18"
         files:
           encoder-model.onnx: encoder-model.int8.onnx
           decoder_joint-model.onnx: decoder_joint-model.int8.onnx
