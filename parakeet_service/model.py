@@ -11,7 +11,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # Import config before ONNX Runtime so thread-pool environment limits are active.
 from .config import (
+    AMD_LENGTHS_SEC,
     BATCHED,
+    GPU_DEVICE_ID,
+    MIGRAPHX_CACHE,
     MODEL_CACHE_SIZE,
     MODEL_CONFIGS,
     ORT_INTER_THREADS,
@@ -21,7 +24,8 @@ from .config import (
     WARMUP_SEC,
     logger,
 )
-from .providers import build_sess_options, resolve_providers
+from . import amd, fixed_length
+from .providers import amd_gpu, build_sess_options, resolve_providers
 
 import numpy as np
 import onnx_asr
@@ -69,7 +73,8 @@ def _check_gpu_binding(name: str, report: Dict[str, List[str]]) -> None:
     Runtime falls back to the CPU when CUDA won't start)."""
     if report:
         logger.info("Session providers for %s: %s", name, report)
-    if USE_GPU != "true":
+    # On an AMD install _load puts what can run there on the GPU, or raises.
+    if USE_GPU != "true" or amd.installed():
         return
     if not report:
         raise RuntimeError(
@@ -85,10 +90,15 @@ def _check_gpu_binding(name: str, report: Dict[str, List[str]]) -> None:
         )
 
 
-def _runtime(providers: List[Any], report: Dict[str, List[str]], kind: str = "model") -> dict:
+def _runtime(
+    providers: List[Any],
+    report: Dict[str, List[str]],
+    kind: str = "model",
+    fallback_reason: Optional[str] = None,
+) -> dict:
     """What a loaded model (or aligner, by `kind`) actually runs on, for
-    /health: the provider each session bound to and, when CUDA was asked for
-    but not used, why."""
+    /health: the provider each session bound to and, when a GPU was asked for
+    but not used, why (`fallback_reason`, when the caller knows)."""
     requested_cuda = any(
         (item[0] if isinstance(item, tuple) else item) == "CUDAExecutionProvider"
         for item in providers
@@ -96,11 +106,12 @@ def _runtime(providers: List[Any], report: Dict[str, List[str]], kind: str = "mo
     firsts = {names[0] for names in report.values() if names}
     if "CUDAExecutionProvider" in firsts:
         backend = "cuda"
+    elif fixed_length.PROVIDER in firsts:
+        backend = "rocm"
     elif firsts:
         backend = "cpu"
     else:
         backend = "unknown"
-    fallback_reason = None
     if requested_cuda and backend == "cpu":
         fallback_reason = "ONNX Runtime selected CPU instead of CUDA"
     return {"kind": kind, "backend": backend, "sessions": report, "fallback_reason": fallback_reason}
@@ -182,6 +193,44 @@ def _model_files(variant: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]
                     kv.value = os.path.relpath(blobs[kv.value], data_dir)
         files[name] = proto.SerializeToString()
     return files, data_dir
+
+
+_ENCODER = "encoder-model.onnx"
+
+
+def _amd_encoder(key: str, source: Dict[str, Any], gpu: str, max_sec: float) -> Tuple[Any, Dict[str, Any]]:
+    """The encoder of a variant's `amd` files, on the AMD GPU, and `source`
+    without the encoder's files: what is left for ONNX Runtime."""
+    from huggingface_hub import constants, hf_hub_download
+
+    encoder = {name: path for name, path in source["files"].items() if name.startswith(_ENCODER)}
+    # With its external data, which MIGraphX looks for beside it.
+    local = {
+        name: hf_hub_download(source["repo"], path, revision=source["revision"]) for name, path in encoder.items()
+    }
+    identity = f"{source['repo']}@{source['revision']}/{encoder[_ENCODER]}"
+    logger.info("Loading the encoder of %s from %s on %s", key, identity, gpu)
+    rest = {name: path for name, path in source["files"].items() if name not in encoder}
+    loaded = fixed_length.load(
+        local[_ENCODER],
+        identity,
+        [*(seconds for seconds in AMD_LENGTHS_SEC if seconds < max_sec), max_sec],
+        gpu,
+        MIGRAPHX_CACHE or Path(constants.HF_HUB_CACHE) / "migraphx",
+        device=GPU_DEVICE_ID,
+    )
+    return loaded, {**source, "files": rest}
+
+
+def _stand_in_model() -> bytes:
+    """The smallest model ONNX Runtime will load: onnx-asr opens an encoder
+    itself, and reading the real one again would take its size in memory."""
+    from onnx import TensorProto, helper
+
+    ends = [helper.make_tensor_value_info(name, TensorProto.FLOAT, [1]) for name in ("x", "y")]
+    graph = helper.make_graph([helper.make_node("Identity", ["x"], ["y"])], "stand-in", ends[:1], ends[1:])
+    opset = helper.make_opsetid("", 17)
+    return helper.make_model(graph, opset_imports=[opset], ir_version=8).SerializeToString()
 
 
 def _build_asr(onnx_asr_type: str, files: Dict[str, Any], providers, sess_options):
@@ -296,6 +345,7 @@ def _load(key: str, with_timestamps: bool):
     name, _, quant = key.partition(":")
     config = MODEL_CONFIGS[name]
     variant = config["quantizations"][quant]
+    reason = None
     try:
         providers = resolve_providers()
         session_options = build_sess_options()
@@ -307,13 +357,25 @@ def _load(key: str, with_timestamps: bool):
             ORT_INTRA_THREADS,
             ORT_INTER_THREADS,
         )
+        gpu = amd_gpu()
+        encoder = None
+        if gpu and "amd" in variant:
+            encoder, variant = _amd_encoder(key, variant["amd"], gpu, config["chunk_max_sec"])
+        elif gpu:
+            reason = "no `amd` files in the model catalog, so it has no version for an AMD GPU"
+        elif amd.installed() and USE_GPU != "false":
+            reason = amd.problem(GPU_DEVICE_ID)
         files, data_dir = _model_files(variant)
+        if encoder is not None:
+            files[_ENCODER] = _stand_in_model()
         if data_dir is not None:
             session_options = session_options or ort.SessionOptions()
             session_options.add_session_config_entry(
                 "session.model_external_initializers_file_folder_path", data_dir
             )
         model = _build_asr(config["onnx_asr_type"], files, providers, session_options)
+        if encoder is not None:
+            model.asr._encoder = encoder
         # Verified on onnx_asr 0.12.0 (whisper-tiny): .with_timestamps() works
         # for Whisper, but the standard onnx-community/whisper-* repos carry no
         # alignment heads, so it returns empty tokens/timestamps — text only.
@@ -333,7 +395,9 @@ def _load(key: str, with_timestamps: bool):
         error = ModelLoadError(f"Model {key!r} could not be loaded: {type(exc).__name__}: {exc}")
         logger.exception("%s", error)
         raise error from exc
-    return model, _runtime(providers, _session_provider_report(model))
+    if reason:
+        logger.warning("%s runs on the CPU: %s", key, reason)
+    return model, _runtime(providers, _session_provider_report(model), fallback_reason=reason)
 
 
 def get_model(key: str):

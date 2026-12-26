@@ -1,0 +1,64 @@
+# Parakeet TDT 0.6B ONNX - AMD GPU Dockerfile
+# Speech transcription on an AMD GPU, with MIGraphX (docs/design/amd-gpu.md)
+
+# python:slim, as the other images: ROCm and MIGraphX come from AMD's wheels.
+# The host needs only the amdgpu driver, not ROCm.
+FROM python:3.14-slim
+
+LABEL maintainer="Parakeet TDT"
+LABEL description="ONNX-optimized speech transcription service (AMD GPU/ROCm)"
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+RUN useradd --create-home --shell /bin/bash parakeet
+WORKDIR /app
+
+# About 4.5 GB, so in a layer of its own that a change to requirements.txt
+# doesn't rebuild. From AMD's indexes alone: `rocm`, which it depends on, is
+# someone else's package on PyPI. gfx1201 is the Radeon AI PRO R9700 (and
+# RX 9070); another GPU needs its own device-gfx name.
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir \
+        --index-url https://stable.repo.amd.com/rocm/migraphx/whl-next/ \
+        --extra-index-url https://stable.repo.amd.com/rocm/whl-next/ \
+        "migraphx[device-gfx1201]==2.19.0+rocm10.2.0"
+
+COPY requirements.txt .
+
+# As in the CPU image: ONNX Runtime runs only what stays on the CPU here.
+RUN pip install --no-cache-dir torch==2.9.1 torchaudio==2.9.1 --index-url https://download.pytorch.org/whl/cpu && \
+    grep -v '^onnxruntime-gpu' requirements.txt > /tmp/requirements.amd.txt && \
+    pip install --no-cache-dir -r /tmp/requirements.amd.txt && \
+    # Must track the onnxruntime-gpu pin in requirements.txt.
+    pip install --no-cache-dir onnxruntime==1.32.0
+
+COPY server.py .
+COPY parakeet_service/ parakeet_service/
+COPY scripts/amd_check.py scripts/
+
+RUN mkdir -p temp_uploads models && \
+    chown -R parakeet:parakeet /app
+
+USER parakeet
+
+ENV HF_HOME=/app/models
+ENV HF_HUB_CACHE=/app/models
+ENV HF_HUB_DISABLE_SYMLINKS_WARNING=true
+ENV PYTHONUNBUFFERED=1
+ENV PARAKEET_USE_GPU=true
+# The encoder takes one clip at a time, so a batch gains nothing.
+ENV PARAKEET_BATCHED=0
+
+EXPOSE 5092
+
+# start-period also covers compiling the encoder for each length, which happens
+# on the first start only. How long that takes on a GPU is not known yet.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=1800s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:5092/healthz')" || exit 1
+
+CMD ["python", "server.py"]

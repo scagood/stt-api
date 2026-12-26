@@ -24,6 +24,12 @@
 # looked up). Two quantizations of a model that would load the same files are
 # refused, which catches a `files` left out.
 #
+# `amd`, optional, is where a quantization's files come from on an AMD GPU, written
+# the same way. Its encoder runs on the GPU, padded to a fixed length, so it must be
+# an export that keeps its padding mask: Olicorne's parakeet-v3 has none, and padded
+# it loses words (docs/design/amd-gpu.md). A quantization without `amd` runs on the
+# CPU there.
+#
 # A request names the model and may pick a quantization; without one it gets
 # fp32, the reference precision, whatever the hardware. FP16 halves VRAM on a
 # GPU but ONNX Runtime upcasts it on CPU, which is slower. istupakov's
@@ -106,6 +112,11 @@ models:
           encoder-model.onnx.data.001: fp32/encoder-model.onnx.data.001
           decoder_joint-model.onnx: fp32/decoder_joint-model.onnx
           decoder_joint-model.onnx.data: fp32/decoder_joint-model.onnx.data
+        amd:
+          repo: istupakov/parakeet-tdt-0.6b-v3-onnx
+          revision: "14bad591109f9512ad41f964d38c55b3c5d4a67e"
+          files:
+            encoder-model.onnx.data: encoder-model.onnx.data
       fp16:
         # Olicorne ships no fp16 decoder; its README pairs the fp16 encoder
         # with the fp32 one (73 MB), which is what was measured.
@@ -115,6 +126,12 @@ models:
           encoder-model.onnx: fp16/encoder-model.fp16.onnx
           decoder_joint-model.onnx: fp32/decoder_joint-model.onnx
           decoder_joint-model.onnx.data: fp32/decoder_joint-model.onnx.data
+        amd:
+          # With the fp32 decoder, as above.
+          repo: istupakov/parakeet-tdt-0.6b-v3-onnx
+          revision: "14bad591109f9512ad41f964d38c55b3c5d4a67e"
+          files:
+            encoder-model.onnx: encoder-model.fp16.onnx
       int8:
         repo: Olicorne/parakeet-tdt-0.6b-v3-optimized-onnx
         revision: "9d104194420cfe48c3374385bb42b42a788b9225"

@@ -6,10 +6,10 @@ How to run stt-api in Docker, from the published images or built from this repo.
 
 ### Prebuilt images
 
-CI publishes both images to `ghcr.io/scagood/stt-api`: `latest-cpu` and
-`latest-gpu` track `main`, and each release is tagged `<version>-cpu` and
-`<version>-gpu`. The CPU image is built for `linux/amd64` and `linux/arm64`, the
-GPU image for `linux/amd64`.
+CI publishes three images to `ghcr.io/scagood/stt-api`: `latest-cpu`,
+`latest-gpu` (NVIDIA) and `latest-amd` track `main`, and each release is tagged
+`<version>-cpu`, `<version>-gpu` and `<version>-amd`. The CPU image is built for
+`linux/amd64` and `linux/arm64`, the others for `linux/amd64`.
 
 ```bash
 docker run -d --name parakeet-cpu -p 5092:5092 -v parakeet-models:/app/models \
@@ -51,6 +51,54 @@ docker compose up parakeet-gpu -d
 docker build -f Dockerfile.gpu -t parakeet-tdt:gpu .
 docker run -d --name parakeet-gpu -p 5092:5092 --gpus all \
     -v parakeet-models:/app/models parakeet-tdt:gpu
+```
+
+### AMD GPU Deployment
+
+**Prerequisites:**
+- A Radeon AI PRO R9700 or RX 9070 (`gfx1201`). Another AMD GPU needs its own
+  `device-gfx` name in `Dockerfile.amd`.
+- The `amdgpu` driver on the host, with `/dev/kfd` there. ROCm itself is in the
+  image. [AMD supports](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/reference/system-requirements.html)
+  the R9700 on Ubuntu 26.04.1, 24.04.5 and 22.04.5, and RHEL 10.3 and 9.9.
+
+Check that the driver sees the card before building. This lists `/dev/kfd` and a
+`renderD` device, or shows what the driver said:
+
+```bash
+uname -r; ls -l /dev/kfd /dev/dri/renderD* || sudo dmesg | grep -i amdgpu | tail -20
+```
+
+```bash
+# Build and run with Docker Compose
+export KFD_GID=$(stat -c %g /dev/kfd)
+docker compose up parakeet-amd -d
+
+# Or build manually
+docker build -f Dockerfile.amd -t parakeet-tdt:amd .
+docker run -d --name parakeet-amd -p 5092:5092 \
+    --device /dev/kfd --device /dev/dri --group-add "$(stat -c %g /dev/kfd)" \
+    -e PARAKEET_PRELOAD_MODELS=parakeet-v3 \
+    -v parakeet-models:/app/models parakeet-tdt:amd
+```
+
+Preload the models you use: the first start compiles the encoder for each audio
+length, and later starts load the result from the models volume
+(`/app/models/migraphx`, about 2.5 GB a length for fp32 and half that for fp16).
+An upgrade of MIGraphX compiles them again beside the old ones; that folder can
+be deleted at any time while the server is stopped.
+
+On the GPU: the encoder of `parakeet-v3` in `fp32` and `fp16`. Everything else
+runs on the CPU, and `/health` says which. Why, and what is left to test, is in
+[the design](docs/design/amd-gpu.md).
+
+To check a new card, which prints a report and takes the server's place while it
+runs:
+
+```bash
+docker run --rm --device /dev/kfd --device /dev/dri \
+    --group-add "$(stat -c %g /dev/kfd)" \
+    -v parakeet-models:/app/models parakeet-tdt:amd python scripts/amd_check.py
 ```
 
 ## Endpoints
@@ -131,7 +179,16 @@ curl -X POST http://localhost:5092/v1/audio/transcriptions \
   loaded before `/healthz` is ready. The compose healthchecks allow 180 s (CPU)
   and 240 s (GPU) for this; raise `start_period` on a slow connection.
 
-**GPU not detected:**
+**GPU not detected (AMD):**
+- `docker logs parakeet-amd` names what is missing: the kernel's driver, the
+  `--device` options, or the group that owns `/dev/kfd`.
+- With an AMD GPU built into the processor as well, set `PARAKEET_GPU_DEVICE_ID`
+  to the card's number in the list `scripts/amd_check.py` prints. The script
+  picks the card by itself.
+- Docker says `empty group name`: `/dev/kfd` isn't there. See the driver check
+  under [AMD GPU Deployment](#amd-gpu-deployment).
+
+**GPU not detected (NVIDIA):**
 - Verify NVIDIA Container Toolkit: `nvidia-smi` should work inside container
 - Run: `docker run --rm --gpus all nvidia/cuda:12.1.1-base-ubuntu22.04 nvidia-smi`
 

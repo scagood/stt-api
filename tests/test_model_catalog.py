@@ -40,6 +40,8 @@ def test_a_replacement_file_loads_with_anchors_and_quoted_codes(tmp_path):
         '    quantizations:\n      fp32:\n        repo: me/model\n        revision: "' + "a" * 40 + '"\n'
         '      fp16:\n        repo: me/model\n        revision: "' + "a" * 40 + '"\n'
         "        files:\n          encoder-model.onnx: encoder-model.fp16.onnx\n"
+        '        amd:\n          repo: me/amd\n          revision: "' + "c" * 40 + '"\n'
+        "          files:\n            encoder-model.onnx: masked.onnx\n"
         "aligners:\n  my-aligner:\n    aligner_type: sherpa-onnx\n"
         "    languages: *nordic\n    normalisers: [letters, lower]\n"
         '    blank: "<s>"\n    separator: " "\n    default_quantization: int8\n'
@@ -66,6 +68,12 @@ def test_a_replacement_file_loads_with_anchors_and_quoted_codes(tmp_path):
     }
     assert quantizations["fp16"]["files"]["encoder-model.onnx"] == "encoder-model.fp16.onnx"
     assert quantizations["fp16"]["files"]["decoder_joint-model.onnx"] == "decoder_joint-model.onnx"
+    assert quantizations["fp16"]["amd"]["files"] == {
+        "encoder-model.onnx": "masked.onnx",
+        "decoder_joint-model.onnx": "decoder_joint-model.onnx",
+        "vocab.txt": "vocab.txt",
+        "config.json": "config.json",
+    }
 
 
 def _broken(change):
@@ -87,6 +95,8 @@ def _broken(change):
         (lambda e, v: e.update(languages=["da", False]), "languages"),  # a bare `no`
         (lambda e, v: e.update(chunk_target_sec=40.0), "chunk_target_sec"),
         (lambda e, v: e.pop("languages"), "missing ['languages']"),
+        (lambda e, v: v.update(amd={"repo": "me/amd"}), "fp32: amd: revision"),
+        (lambda e, v: (v.update(amd=dict(v), files={}), e.update(onnx_asr_type="whisper")), "run on an AMD GPU"),
     ],
 )
 def test_a_broken_catalog_names_the_problem(change, complaint):

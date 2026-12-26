@@ -11,7 +11,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 import yaml
 
@@ -67,6 +67,18 @@ def _env_timeout(name: str, default: float) -> float:
     if value <= 0 and value != -1:
         raise RuntimeError(f"{name} must be above 0, or -1 for no timeout, got {value}")
     return value
+
+
+def _env_seconds(name: str, default: str) -> List[float]:
+    """A comma-separated list of lengths, each above 0; empty for none."""
+    raw = os.getenv(name, default)
+    try:
+        values = [float(part) for part in raw.split(",") if part.strip()]
+    except ValueError as exc:
+        raise RuntimeError(f"{name} must be a list of seconds such as {default}, got {raw!r}") from exc
+    if not all(0 < value < math.inf for value in values):
+        raise RuntimeError(f"{name} must list lengths above 0, got {raw!r}")
+    return values
 
 
 def _env_choice(name: str, default: str, choices: Iterable[str]) -> str:
@@ -130,11 +142,33 @@ ONNX_ASR_DEFAULT_FILES = {
 # How routes.py treats a model's output: Parakeet's TDT tokens carry word times,
 # Whisper returns text only.
 MODEL_FAMILIES = {"parakeet", "whisper"}
+# Model types whose encoder can run on an AMD GPU (fixed_length.py).
+AMD_TYPES = {"nemo-conformer-tdt"}
 _KEYS = {"family", "onnx_asr_type", "languages", "chunk_target_sec", "chunk_max_sec", "quantizations"}
 _REVISION = re.compile(r"[0-9a-f]{40}")
 # A language as requests, the catalog's aligners and the default all name it:
 # a bare ISO 639-1 code ("en"), no region, no case, no full name.
 LANGUAGE_CODE = re.compile(r"[a-z]{2,3}")
+
+
+def _validate_source(where: str, source: Any, defaults: Dict[str, str]) -> Dict[str, str]:
+    """`source`'s own `files`; raises ValueError unless it names a pinned repo
+    and files onnx-asr reads."""
+    if not isinstance(source, dict) or not isinstance(source.get("repo"), str):
+        raise ValueError(f"{where}: needs a repo")
+    # Quote it: an unquoted SHA can load as a number.
+    if not isinstance(source.get("revision"), str) or not _REVISION.fullmatch(source["revision"]):
+        raise ValueError(f"{where}: revision must be a quoted 40-character commit SHA")
+    files = source.get("files", {})
+    if not isinstance(files, dict) or not all(isinstance(x, str) for x in (*files, *files.values())):
+        raise ValueError(f"{where}: files must map onnx-asr names to repo paths")
+    graphs = [f for f in defaults if f.endswith(".onnx")]
+    for extra in files.keys() - defaults.keys():
+        # Anything else is external data (possibly sharded, .data.000),
+        # named as its .onnx refers to it.
+        if not (any(extra.startswith(g) for g in graphs) and "data" in extra):
+            raise ValueError(f"{where}: {extra!r} is neither a file onnx-asr reads nor external data")
+    return files
 
 
 def validate_catalog(models: Dict[str, Any]) -> None:
@@ -167,25 +201,16 @@ def validate_catalog(models: Dict[str, Any]) -> None:
         quantizations = entry["quantizations"]
         if not isinstance(quantizations, dict) or "fp32" not in quantizations:
             raise ValueError(f"{name}: quantizations must include fp32, the default")
-        graphs = [f for f in defaults if f.endswith(".onnx")]
         loads: Dict[tuple, str] = {}
         for quant, variant in quantizations.items():
             where = f"{name}:{quant}"
             if not isinstance(quant, str) or quant != quant.lower():
                 raise ValueError(f"{where}: quantization names must be lowercase strings")
-            if not isinstance(variant, dict) or not isinstance(variant.get("repo"), str):
-                raise ValueError(f"{where}: needs a repo")
-            # Quote it: an unquoted SHA can load as a number.
-            if not isinstance(variant.get("revision"), str) or not _REVISION.fullmatch(variant["revision"]):
-                raise ValueError(f"{where}: revision must be a quoted 40-character commit SHA")
-            files = variant.get("files", {})
-            if not isinstance(files, dict) or not all(isinstance(x, str) for x in (*files, *files.values())):
-                raise ValueError(f"{where}: files must map onnx-asr names to repo paths")
-            for extra in files.keys() - defaults.keys():
-                # Anything else is external data (possibly sharded, .data.000),
-                # named as its .onnx refers to it.
-                if not (any(extra.startswith(g) for g in graphs) and "data" in extra):
-                    raise ValueError(f"{where}: {extra!r} is neither a file onnx-asr reads nor external data")
+            files = _validate_source(where, variant, defaults)
+            if "amd" in variant:
+                if onnx_asr_type not in AMD_TYPES:
+                    raise ValueError(f"{where}: only {sorted(AMD_TYPES)} models run on an AMD GPU")
+                _validate_source(f"{where}: amd", variant["amd"], defaults)
             # A quantization that forgot its `files` would quietly load another's.
             key = (variant["repo"], variant["revision"], tuple(sorted({**defaults, **files}.items())))
             if key in loads:
@@ -278,7 +303,8 @@ def load_catalog(path: Path) -> Dict[str, Any]:
         raise RuntimeError(f"invalid model catalog {path}: {exc}") from None
     # Spell out every file here, so loading never has to know about defaults.
     for entry in catalog["models"].values():
-        for variant in entry["quantizations"].values():
+        variants = entry["quantizations"].values()
+        for variant in [*variants, *(v["amd"] for v in variants if "amd" in v)]:
             variant["files"] = {**ONNX_ASR_DEFAULT_FILES[entry["onnx_asr_type"]], **variant.get("files", {})}
     for entry in catalog["aligners"].values():
         for variant in entry["quantizations"].values():
@@ -408,6 +434,12 @@ GPU_ARENA_EXTEND_STRATEGY = _env_choice(
     "next_power_of_two",
     {"next_power_of_two", "same_as_requested"},
 )
+# On an AMD GPU, clips are padded to the shortest of these lengths that holds
+# them, plus the model's chunk_max_sec (fixed_length.py). Each is compiled once,
+# and takes GPU memory, so fewer lengths start faster and pad more.
+AMD_LENGTHS_SEC = _env_seconds("PARAKEET_AMD_LENGTHS_SEC", "5,15,30,60")
+# Where the compiled programs are kept: beside the models (HF_HUB_CACHE) if empty.
+MIGRAPHX_CACHE = os.getenv("PARAKEET_MIGRAPHX_CACHE", "").strip()
 BATCHED = _env_bool("PARAKEET_BATCHED", USE_GPU != "false")
 MAX_BATCH_SIZE = _env_int("PARAKEET_MAX_BATCH_SIZE", 4)
 # ORT pads a batch to its longest waveform, so GPU memory scales with

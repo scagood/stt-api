@@ -35,6 +35,37 @@ services:
       retries: 3
       start_period: 240s
 
+  # AMD GPU deployment (explicit profile; requires the amdgpu driver)
+  parakeet-amd:
+    build:
+      context: .
+      dockerfile: Dockerfile.amd
+    image: parakeet-tdt:amd
+    container_name: parakeet-amd
+    profiles: ["amd"]
+    environment:
+      PARAKEET_USE_GPU: "true"
+      PARAKEET_PRELOAD_MODELS: "parakeet-v3"
+      PARAKEET_BATCHED: "0"
+    ports:
+      - "5092:5092"
+    volumes:
+      - parakeet-models:/app/models
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    # The group that owns /dev/kfd, which differs by host:
+    # export KFD_GID=$(stat -c %g /dev/kfd)
+    group_add:
+      - "${KFD_GID:-992}"
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5092/healthz')" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 1800s
+
   # CPU-only deployment (explicit profile)
   parakeet-cpu:
     build:

@@ -50,6 +50,8 @@ pip install -r requirements.cpu.txt
 PARAKEET_USE_GPU=false python server.py
 ```
 
+For an AMD GPU, use [the AMD image](DOCKER.md#amd-gpu-deployment).
+
 On Linux, install the CPU build of PyTorch first (`silero-vad` depends on it),
 or pip pulls the multi-GB CUDA wheels; `Dockerfile.cpu` shows how.
 
@@ -283,7 +285,8 @@ do. `int8` always runs on the CPU: ONNX Runtime has no CUDA kernels for its
 8-bit operations. The default stays `int8` whatever the hardware, so to align
 on the GPU, ask for it: `aligner=mms-300m-forced-aligner:fp16`, or
 `omnilingual-ctc-300m:fp32`. This has not been tested on a GPU yet;
-`PARAKEET_ALIGN_GPU=false` keeps every aligner on the CPU, as before.
+`PARAKEET_ALIGN_GPU=false` keeps every aligner on the CPU, as before. On an AMD
+GPU they all stay on the CPU.
 
 Which aligners exist, and the languages each
 aligns, is set in the [model catalog](#your-own-model-catalog). An unknown
@@ -610,8 +613,10 @@ images already set the CPU or GPU ones (`PARAKEET_USE_GPU`, `PARAKEET_BATCHED`,
 
 | Variable | Default | |
 |---|---|---|
-| `PARAKEET_USE_GPU` | `true` | `true` requires CUDA, `auto` uses it when present, `false` runs on CPU |
-| `PARAKEET_GPU_DEVICE_ID` | `0` | CUDA device |
+| `PARAKEET_USE_GPU` | `true` | `true` requires the GPU (CUDA, or an AMD one in the AMD image), `auto` uses it when present, `false` runs on CPU |
+| `PARAKEET_GPU_DEVICE_ID` | `0` | which GPU, by number |
+| `PARAKEET_AMD_LENGTHS_SEC` | `5,15,30,60` | on an AMD GPU, the audio lengths the encoder is compiled for, besides the model's `chunk_max_sec`; a clip is padded to the next one up |
+| `PARAKEET_MIGRAPHX_CACHE` | `migraphx` in `HF_HUB_CACHE` | on an AMD GPU, where compiled encoders are kept |
 | `PARAKEET_GPU_MEMORY_LIMIT_MB` | `0` | cap on ONNX Runtime's CUDA memory arena, in MiB; `0` is no cap |
 | `PARAKEET_GPU_CUDNN_ALGO_SEARCH` | `exhaustive` | how cuDNN picks convolution kernels: `exhaustive`, `heuristic` or `default`; `heuristic` starts faster and uses less memory |
 | `PARAKEET_GPU_CUDNN_MAX_WORKSPACE` | `true` | let cuDNN use its largest workspace; `false` saves VRAM, maybe at some speed |
@@ -632,9 +637,9 @@ Core counts respect the affinity mask and the cgroup CPU quota; see
 
 `/health` reports what each loaded model and aligner actually runs on under
 `runtime`, keyed `name:quantization`: its `kind` (`model` or `aligner`),
-`backend` (`cuda` or `cpu`), the providers each ONNX session bound to, and a
-`fallback_reason` when CUDA was asked for (`PARAKEET_USE_GPU=auto`) but ONNX
-Runtime used the CPU.
+`backend` (`cuda`, `rocm` or `cpu`), the providers each ONNX session bound to,
+and a `fallback_reason` when a GPU was asked for but the CPU was used. On an AMD
+GPU a model's encoder shows `MIGraphX` and its decoder stays on the CPU.
 
 **Chunking** (long audio is cut at pauses; each model's chunk length is set in
 the catalog)
@@ -887,8 +892,13 @@ models:
 The `aligners` section lists the [word aligners](#word-timestamps) the same
 way, plus the languages each aligns and how to spell a transcript for it
 (`aligners: {}` serves none). A quantization marked `cpu_only: true` stays on
-the CPU on a GPU server; the built-in catalog marks the `int8` ones. To serve a different set without rebuilding the
-image, point `PARAKEET_MODEL_CATALOG` at another file of the same shape. It
+the CPU on a GPU server; the built-in catalog marks the `int8` ones.
+
+A model's quantization can also list, under `amd`, the files to use on an AMD
+GPU. The encoder there must be an export that keeps its padding mask, or words go
+missing; a quantization without `amd` runs on the CPU.
+
+To serve a different set without rebuilding the image, point `PARAKEET_MODEL_CATALOG` at another file of the same shape. It
 **replaces** the built-in catalog, so copy the built-in file and edit it. The
 service checks it at startup and refuses to start on a mistake, naming it; it
 is read only then, so restart after changing it.

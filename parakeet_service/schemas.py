@@ -57,11 +57,11 @@ class Runtime(_Schema):
     """What a loaded model or aligner runs on."""
 
     kind: Literal["model", "aligner"]
-    backend: Literal["cuda", "cpu", "unknown"]
+    backend: Literal["cuda", "rocm", "cpu", "unknown"]
     sessions: Dict[str, List[str]] = Field(
-        description="Each ONNX Runtime session's execution providers, in order."
+        description="Each session's ONNX Runtime execution providers, in order; `MIGraphX` is on an AMD GPU."
     )
-    fallback_reason: Optional[str] = Field(description="Why it is on the CPU when CUDA was asked for.")
+    fallback_reason: Optional[str] = Field(description="Why it is on the CPU when a GPU was asked for.")
 
 
 class CpuInfo(_Schema):
