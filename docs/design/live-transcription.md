@@ -192,8 +192,20 @@ For any model that wasn't built for streaming:
    don't count when comparing. The newest decode's spelling is the one that settles.
 4. **After about 10 s, start a new window at the next pause.** With no pause, cut at the
    quietest gap before 25 s, as files are. The old window is decoded once more and all
-   of its text settles, so no model needs word times, and Whisper never reaches 30 s.
-   The turn's audio is still kept for the final text.
+   of its text settles. If that decode comes back empty, the text already shown settles
+   instead. So no model needs word times, and Whisper never reaches 30 s. The turn's
+   audio is still kept for the final text.
+
+**An empty decode never means silence.** Parakeet v3 often returns nothing for a short
+clip that has speech in it, above all one that starts inside a word:
+
+| Clips | Came back empty |
+|---|---|
+| Starting where speech starts, 2 to 6 s (int8, the traces used below) | 18 of 567 |
+| Cut at random places in LibriVox, 1 to 6 s (fp32, measured for the AMD work) | 87 of 300 |
+
+So windows start at pauses wherever they can, and an empty answer never clears what is
+shown.
 
 Why three, with Parakeet v3 decoding every 0.5 s:
 
@@ -225,7 +237,8 @@ nothing in their place, they are put back. This is needed: when each update was 
 as the end of a turn, the last decode had dropped settled words in 6 of 439 cases in
 reading and 16 of 471 in meetings, before any second look. All 11 of those words in reading
 were really said, and at least 15 of the 26 in meetings. The cost is keeping a few false
-starts.
+starts. If the final text is empty although words were shown, the words last shown are
+sent instead.
 
 **A streaming model.** Nothing hears the turn twice. `turn.done` is its settled text plus
 what it was still holding, and speech it skipped stays lost.
