@@ -2,7 +2,7 @@
 # High-performance speech transcription with NVIDIA CUDA
 
 # python:slim instead of nvidia/cuda: the CUDA/cuDNN runtime libraries come
-# from the onnxruntime-gpu[cuda,cudnn] pip wheels (preloaded in model.py), and
+# from the onnxruntime-gpu[cuda,cudnn] pip wheels (preloaded in providers.py), and
 # the driver is injected by the host's nvidia-container-toolkit. The ~2GB CUDA
 # base image duplicated all of that.
 FROM python:3.14-slim
@@ -21,9 +21,9 @@ RUN useradd --create-home --shell /bin/bash parakeet
 WORKDIR /app
 
 # requirements.txt is the single dependency source of truth. The ONNX Runtime
-# [cuda,cudnn] extra installs matching runtime libraries; model.py explicitly
-# preloads those wheels before creating CUDA sessions, avoiding system cuDNN
-# major-version mismatches.
+# [cuda,cudnn] extra installs matching runtime libraries; providers.py
+# explicitly preloads those wheels before creating CUDA sessions, avoiding
+# system cuDNN major-version mismatches.
 COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     # silero-vad hard-depends on torch, which it only uses for VAD tensor ops;

@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
 import pytest
 
 from parakeet_service import model as m
+from parakeet_service import providers
 from parakeet_service.config import MODEL_CONFIGS
 
 pytest.importorskip("onnx_asr.loader")
@@ -85,3 +87,48 @@ def test_builds_each_model_type_from_files_outside_one_folder(tmp_path, onnx_asr
     files = _fake_files(tmp_path, onnx_asr_type, names)
     asr = m._build_asr(onnx_asr_type, files, ["CPUExecutionProvider"], None)
     assert hasattr(asr, "recognize") and hasattr(asr, "with_timestamps")
+
+
+def _encoder(path, guarded):
+    """An encoder that averages the features into one channel, frame for frame.
+    `guarded` adds what Olicorne's parakeet-v3 export starts with: NaN on every
+    output when the lengths in the batch differ."""
+    from onnx import TensorProto, helper, numpy_helper, save_model
+
+    def constant(name, value):
+        return numpy_helper.from_array(np.array(value), name)
+
+    nodes = [
+        helper.make_node("ReduceMean", ["audio_signal"], ["mean"], axes=[1], keepdims=1),
+        helper.make_node("ReduceMin", ["length"], ["shortest"], keepdims=0),
+        helper.make_node("ReduceMax", ["length"], ["longest"], keepdims=0),
+        helper.make_node("Less", ["shortest", "longest"], ["mixed"]),
+        helper.make_node("Where", ["mixed", "bad", "zero"], ["guard"]),
+        helper.make_node("Add", ["mean", "guard"], ["outputs"]),
+        helper.make_node("Identity", ["length"], ["encoded_lengths"]),
+    ]
+    graph = helper.make_graph(
+        nodes, "g",
+        [
+            helper.make_tensor_value_info("audio_signal", TensorProto.FLOAT, [None, None, None]),
+            helper.make_tensor_value_info("length", TensorProto.INT64, [None]),
+        ],
+        [
+            helper.make_tensor_value_info("outputs", TensorProto.FLOAT, None),
+            helper.make_tensor_value_info("encoded_lengths", TensorProto.INT64, None),
+        ],
+        [constant("bad", np.float32(np.nan if guarded else 0.0)), constant("zero", np.float32(0.0))],
+    )
+    save_model(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10), path)
+
+
+@pytest.mark.parametrize("guarded", [True, False])
+def test_a_loaded_encoder_says_whether_it_can_mix_lengths(tmp_path, monkeypatch, guarded):
+    files = _fake_files(tmp_path, "nemo-conformer-tdt", MODEL_CONFIGS["parakeet-v3"]["quantizations"]["fp16"]["files"])
+    _encoder(files["encoder-model.onnx"], guarded)
+    monkeypatch.setattr(m, "BATCHED", True)
+    for module in (m, providers):
+        monkeypatch.setattr(module, "USE_GPU", "false")
+    monkeypatch.setattr(m, "_model_files", lambda _variant: (files, None))
+    model, _runtime = m._load("parakeet-v3:fp16", True)
+    assert model.mixes_lengths is not guarded

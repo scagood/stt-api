@@ -90,14 +90,17 @@ identify bottlenecks with evidence:
 - **FastAPI + uvicorn**: removes Flask's per-thread blocking model and
   makes the audio pipeline async-friendly without changing the
   OpenAI-compatible response shape.
-- **CUDA preload + provider validation** (`parakeet_service/model.py`):
+- **CUDA preload + provider validation** (`parakeet_service/providers.py`, `model.py`):
   `onnxruntime-gpu` can list `CUDAExecutionProvider` even when the provider
   later fails to load cuDNN. The loader now calls `ort.preload_dlls()` and,
   when `PARAKEET_USE_GPU=true`, raises if the live encoder/decoder sessions
   do not actually bind to CUDA/TensorRT first.
 - **GPU micro-batching**: on RTX 3090 the fastest stable profile was FP32
   model `istupakov/parakeet-tdt-0.6b-v3-onnx` (the 1.x export) with `PARAKEET_BATCHED=1`,
-  `PARAKEET_MAX_BATCH_SIZE=4`, and `PARAKEET_BATCH_WINDOW_MS=4`.
+  `PARAKEET_MAX_BATCH_SIZE=4`, and `PARAKEET_BATCH_WINDOW_MS=4`. The export
+  2.0 serves instead (Olicorne's) has no padding mask and answers a batch of
+  different lengths with NaN, so those clips run one at a time: expect less
+  concurrent throughput from `parakeet-v3` than the table below.
 
 ### What did NOT work (and why)
 
@@ -152,7 +155,8 @@ stt-api/
     ├── models.yaml              # Model and aligner catalog
     ├── audio.py                 # In-process decode (wave / single ffmpeg)
     ├── chunker.py               # Silero-VAD auto-chunking
-    ├── model.py                 # ORT session options, providers, cache
+    ├── providers.py             # Where ORT sessions run: options, CUDA or CPU
+    ├── model.py                 # Model loading and cache
     ├── batchworker.py           # InferencePool (CPU) + BatchWorker (GPU)
     ├── aligner.py               # CTC forced alignment for word timestamps
     ├── spoken.py                # Spoken-form numbers, money and units

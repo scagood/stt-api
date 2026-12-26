@@ -283,7 +283,7 @@ async def test_a_model_that_cannot_load_is_a_503_naming_it(calls, monkeypatch):
     async def loading(self, pieces, model_key):  # the workers' up-front load
         return [get_model(model_key)]
 
-    monkeypatch.setattr("parakeet_service.model._resolve_providers", unavailable)
+    monkeypatch.setattr("parakeet_service.model.resolve_providers", unavailable)
     monkeypatch.setattr(_Worker, "submit_many", loading)
     for request in (_transcribe(model="parakeet-v2:fp16"), _batch("hello", model="parakeet-v2:fp16")):
         with pytest.raises(HTTPException) as caught:
