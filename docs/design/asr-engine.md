@@ -166,8 +166,8 @@ the audio, decodes the unsettled part again every so often through
 
 | | Runs by | How live text is made | What limits it |
 |---|---|---|---|
-| **Parakeet** and its fine-tunes | Our driver; encoder on MIGraphX | Shared wrapper. Tokens carry times, so audio behind the settled words is dropped and the window stays short | Each decode repeats the encoder, on a padded length. **A short window may lose speech:** v3 loses more in 20 to 30 s chunks than in 60 s ones (`models.yaml`) |
-| **Whisper** | Our driver; CPU until step 7 | Shared wrapper. No token times, so audio is dropped at a pause, **or by a forced cut before 30 s**. What two decodes agree on can settle | The encoder always processes 30 s, however short the audio, and silently ignores anything past it |
+| **Parakeet** and its fine-tunes | Our driver; encoder on MIGraphX | Shared wrapper. A new window starts at a pause, so each decode stays short | Each decode repeats the encoder, on a padded length. **A short window may lose speech:** v3 loses more in 20 to 30 s chunks than in 60 s ones (`models.yaml`) |
+| **Whisper** | Our driver; CPU until step 7 | Shared wrapper. A new window starts at a pause, **or by a forced cut before 30 s**, and what three decodes agree on settles ([rules](live-transcription.md#the-rolling-wrapper)) | The encoder always processes 30 s, however short the audio, and silently ignores anything past it |
 | **Qwen3-ASR** | Step 7 runtime | Shared wrapper, using `prefix`: it is given its own earlier text, less the last few tokens, and writes only what follows | The audio is encoded again each time, and the language model is the slow part |
 | **Nemotron streaming** | Step 7 runtime, or our Parakeet loop with a cached encoder | Its own `open_stream()` | Its chunk size, 80 ms to 1.12 s |
 
@@ -183,7 +183,7 @@ the audio, decodes the unsettled part again every so often through
 - **`feed()` takes any number of samples** and keeps what doesn't fill a chunk. It
   runs in a worker thread, never twice at once for one stream.
 - **The live design owns the rest**: the wrapper, how often it decodes, when text
-  settles and where a turn ends. That is `live-transcription.md` (#140).
+  settles and where a turn ends. That is [live-transcription.md](live-transcription.md).
 - **Skipped speech needs its own answer.** For files, `routes.py` decodes a skipped
   stretch again. A stream doesn't pass through there, so the live design has to cover
   it.
