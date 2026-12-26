@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -26,6 +27,8 @@ from .providers import build_sess_options, resolve_providers
 import numpy as np
 import onnx_asr
 import onnxruntime as ort
+
+from . import tdt
 
 _ModelKey = Tuple[str, bool]
 # Each loaded model and when it was last asked for (time.monotonic()), least
@@ -209,7 +212,42 @@ def _onnx_asr_model_type(onnx_asr_type: str):
 
     # The resolver only picks the class here: a type name it knows never
     # reaches the directory or the hub, so any path will do.
-    return create_asr_resolver(onnx_asr_type, ".", offline=True).model_type
+    model_type = create_asr_resolver(onnx_asr_type, ".", offline=True).model_type
+    return _with_our_decoding(model_type) if onnx_asr_type == "nemo-conformer-tdt" else model_type
+
+
+def _with_our_decoding(model_type):
+    """`model_type`, an onnx-asr TDT class, decoding with tdt.decode() in place
+    of onnx-asr's own loop, which loses short words (#121)."""
+
+    class OurTdt(model_type):
+        def __init__(self, *args):
+            super().__init__(*args)
+            opens = (re.match(r"[ \u2581]\w", self._vocab.get(i, "")) for i in range(self._vocab_size))
+            self._word_start = np.array([match is not None for match in opens])
+
+        def _decoding(self, encoder_out, encoder_out_lens, /, **kwargs):
+            def joint(previous, state, frames):
+                scores, *after = self._decoder_joint.run(
+                    ["outputs", "output_states_1", "output_states_2"],
+                    {
+                        "encoder_outputs": frames.T[None],
+                        "targets": [[previous]],
+                        "target_length": [1],
+                        "input_states_1": state[0],
+                        "input_states_2": state[1],
+                    },
+                )
+                return scores.reshape(len(frames), -1), after
+
+            for encoded, length in zip(encoder_out, encoder_out_lens, strict=True):
+                said = tdt.decode(
+                    joint, encoded[:length], self._create_state(), blank=self._blank_idx,
+                    word_start=self._word_start, max_per_frame=self._max_tokens_per_step,
+                )
+                yield said.tokens, said.frames, said.logprobs if kwargs.get("need_logprobs") else None
+
+    return OurTdt
 
 
 def _files_by_role(model_type, files: Dict[str, Any]) -> Dict[str, Any]:

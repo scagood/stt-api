@@ -693,6 +693,16 @@ its input ended. Every word the chunk heard stays. Each such stretch costs one m
 it. On a clip short enough to be one chunk, VAD runs only once it has 3 s or
 more with no word. A redo that fails keeps what was heard.
 
+**Passed-over words.** Parakeet says one word at a time and then jumps ahead, up to
+0.32 s, before listening again. Sometimes it jumps over a short word it was sure
+of, or silence only just beats the word, and "after all how few days" comes back
+as "after all few days" (#121). Which word depends on exactly where the audio
+starts and ends. So the frames between each two words are scored once more, and a
+word there is said if the model found it likelier said than not and still goes on
+to the same next word. That needs no second pass of the encoder, so it costs next
+to nothing. It doesn't catch every lost word: one the model barely heard stays
+lost, because a lower bar also lets in words that were never said.
+
 **Made-up last words.** Where audio ends in a pause, Parakeet can add a word
 that was never said: a clip ending half a second after "he muttered" came back
 as "he muttered, and" (#110). `PARAKEET_CHECK_ENDINGS=true` turns on a check

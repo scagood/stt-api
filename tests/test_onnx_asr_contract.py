@@ -132,3 +132,40 @@ def test_a_loaded_encoder_says_whether_it_can_mix_lengths(tmp_path, monkeypatch,
     monkeypatch.setattr(m, "_model_files", lambda _variant: (files, None))
     model, _runtime = m._load("parakeet-v3:fp16", True)
     assert model.mixes_lengths is not guarded
+
+
+def test_a_parakeet_result_has_the_short_word_onnx_asr_passes_over(tmp_path):
+    # tdt.decode() in place of onnx-asr's loop (#121), through its own API: a
+    # joint that jumps 3 frames past one where " in" is certain.
+    from types import SimpleNamespace
+
+    files = _fake_files(tmp_path, "nemo-conformer-tdt", MODEL_CONFIGS["parakeet-v3"]["quantizations"]["int8"]["files"])
+    files["vocab.txt"].write_text("\u2581down 0\n\u2581in 1\n\u2581the 2\n<blk> 3\n")
+    adapter = m._build_asr("nemo-conformer-tdt", files, ["CPUExecutionProvider"], None).with_timestamps()
+    down, in_, the, blank = range(4)
+    script = {(blank, 0): (down, 3), (down, 2): (in_, 2), (down, 3): (the, 2), (in_, 4): (the, 2)}
+
+    def run(outputs, inputs):
+        assert outputs == ["outputs", "output_states_1", "output_states_2"]
+        [[previous]] = inputs["targets"]
+        frames = inputs["encoder_outputs"][0, 0].astype(int)
+        scores = np.zeros((1, len(frames), 1, 4 + 5), dtype=np.float32)
+        for row, frame in enumerate(frames):
+            token, step = script.get((previous, int(frame)), (blank, 1))
+            scores[0, row, 0, token] = scores[0, row, 0, 4 + step] = 9
+        return scores, inputs["input_states_1"], inputs["input_states_2"]
+
+    adapter.asr._decoder_joint = SimpleNamespace(
+        run=run,
+        get_inputs=lambda: [SimpleNamespace(name=f"input_states_{i}", shape=[2, "batch", 8]) for i in (1, 2)],
+    )
+    # Frames numbered in their only feature, the last two of the first clip past
+    # its length.
+    encoded = np.arange(8, dtype=np.float32)[None, :, None]
+    adapter.asr._encode = lambda features, lengths, **_: (np.repeat(encoded, 2, 0), np.array([6, 8]))
+    adapter.asr._preprocessor = lambda audio, lengths: (audio, lengths)
+
+    for result in adapter.recognize([np.zeros(16000, dtype=np.float32)] * 2):
+        assert result.tokens == [" down", " in", " the"]
+        assert result.timestamps == pytest.approx([0, 0.16, 0.32])
+        assert len(result.logprobs) == 3 and max(result.logprobs) <= 0

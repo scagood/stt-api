@@ -158,6 +158,7 @@ stt-api/
     ├── providers.py             # Where ORT sessions run: options, CUDA or CPU
     ├── model.py                 # Model loading and cache
     ├── batchworker.py           # InferencePool (CPU) + BatchWorker (GPU)
+    ├── tdt.py                   # Parakeet decoding, with passed-over words
     ├── aligner.py               # CTC forced alignment for word timestamps
     ├── spoken.py                # Spoken-form numbers, money and units
     ├── number_parse.py          # Number parsing for spoken.py and routes.py
