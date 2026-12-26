@@ -16,9 +16,15 @@ from that card, which arrives on 2026-12-28.
 
 ## The interface
 
-One WebSocket for every model:
+One WebSocket for every model, at the address files already use:
 
-    WS /v1/audio/transcriptions/stream
+    GET /v1/audio/transcriptions      upgraded to a WebSocket: live
+    POST /v1/audio/transcriptions     a finished file, as today
+
+The method tells them apart, so live needs no path of its own. This follows
+scagood's choice for tts-api, whose live endpoint is `GET /v1/audio/speech`. A plain
+`GET` that doesn't ask for a WebSocket gets 426 Upgrade Required. OpenAPI can't
+describe a WebSocket, so `/docs` will show the `GET` with a link to its messages.
 
 The first message names the model, in the same form as a file request:
 `parakeet-v3`, `whisper-base:int8`. Leaving it out is an error. One endpoint serves
@@ -108,6 +114,8 @@ Browsers and phones already do it.
 - **Word times.** They could be added to `turn.done` later without breaking
   anything. scagood is still thinking about both.
 - **Who is speaking**, and more than one microphone on a connection.
+- **Streaming the text of a finished file.** `POST` could send it piece by piece, as
+  OpenAI's can. That is a separate change.
 
 ## Choosing a model
 
@@ -218,6 +226,9 @@ batching (measured on a CPU).
 - **There is a limit on live sessions.** Past it, `session.config` gets
   `{"type":"error","code":"busy"}` at once, rather than making everyone slow. The
   number needs the R9700.
+
+This covers work inside stt-api only. tts-api and other programs will use the same card,
+and nothing yet decides between them. Whatever does should put live work first.
 
 ## What the R9700 changes
 
