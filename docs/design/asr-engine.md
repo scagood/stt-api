@@ -279,9 +279,9 @@ by a check.
 | | Transducer | CTC | Encoder-decoder | Speech LLM |
 |---|---|---|---|---|
 | Examples | Parakeet and its fine-tunes, GigaAM, Nemotron | Granite TurboCTC, Parakeet CTC | Whisper, Canary, Cohere | Qwen3-ASR, Granite 2B, VibeVoice |
-| Features | 128-bin NeMo log-mel | Varies by model | Whisper log-mel, or NeMo's | Whisper log-mel for Qwen |
+| Features | 128-bin NeMo log-mel; GigaAM has its own | Varies by model | Whisper log-mel, or NeMo's | Whisper log-mel for Qwen |
 | Decoding | Small network, once per frame or token | None: best token per frame | Decoder run once per token, with a cache | Full language model, once per token, with a cache |
-| Word times | From the tokens, 80 ms steps | From the frames | Aligner, or a timing head where one exists | Aligner |
+| Word times | From the tokens, 80 ms steps (40 ms for GigaAM) | From the frames | Aligner, or a timing head where one exists | Aligner |
 | Batching | Encoder batches; decoding is per clip | Batches fully | Batches, but waits for the longest | One at a time in the exports checked |
 | Precisions | fp32, fp16, int8 | fp32, fp16, int8 | fp32, fp16, int8, q4 | q4 and int8 are the practical ones; int8 can drift |
 | On the R9700 | Encoder on MIGraphX, decoder on the CPU | All of it should fit MIGraphX | Encoder could; decoder suits ggml or PyTorch | ggml, PyTorch or vLLM |
@@ -419,7 +419,7 @@ clip.
 
 | Order | Model | Kind | Licence | ONNX files | R9700 route | Why |
 |---|---|---|---|---|---|---|
-| 1 | [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx) | Transducer | CC-BY-4.0 | Already hosted: fp32, int8 | **Likely.** Same as Parakeet v3, if its export has a padding mask | Parakeet v3 fine-tune with the same 25 languages; uses the step 3 driver |
+| 1 | [Fluid Speech Pro](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx) | Transducer | CC-BY-4.0 | Already hosted: fp32, int8 | **Likely.** Same as Parakeet v3, if its export has a padding mask, which its graph hints at | Parakeet v3 fine-tune with the same 25 languages; uses the step 3 driver |
 | 2 | [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0), [Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) | Encoder-decoder | Apache-2.0 | [2B](https://huggingface.co/onnx-community/cohere-transcribe-2.0-ONNX): fp32, q4. [Nano](https://huggingface.co/istupakov/cohere-transcribe-2.0-nano-onnx): fp32, fp16, int8 (0.5 GB) | **Likely**, by ggml or PyTorch | 14 languages, and its own word times |
 | 3 | [Granite Speech 5.0 TurboCTC](https://huggingface.co/ibm-granite/granite-speech-5.0-470m-turboctc) | CTC | Apache-2.0 | [Community](https://huggingface.co/diarizeapp/granite-speech-5.0-470m-turboctc-onnx): fp16, int8 (0.55 GB) | **Likely**, by any of the three; its ONNX file not tried in MIGraphX | Cheapest new kind; 7 languages |
 | 4 | [Qwen3-ASR 0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) (#27) | Speech LLM | Apache-2.0 | [Community](https://huggingface.co/OpenVoiceOS-Model-Exports/qwen3-asr-0.6b-onnx): fp32, int8 | **Likely**, by ggml, PyTorch or vLLM | 30 languages, and opens up the last kind |
@@ -427,7 +427,9 @@ clip.
 "Likely" means that a runtime AMD supports, or one with a Vulkan or ROCm build,
 lists the model. None has been seen working on this card.
 
-Fluid Speech Pro is first because it should need only a catalogue entry. Cohere is
+Fluid Speech Pro is first because its fp32 file should need only a catalogue entry.
+Its int8 also needs `validate_catalog` and `_model_files` to accept the separate
+weights file it comes with, `encoder-model.int8.onnx.data`. Cohere is
 second because it replaces the model on the earlier shortlist: Cohere reports 4.97%
 average error against 6.72% for the March release, and the new one adds word times.
 
@@ -450,7 +452,7 @@ None of these four streams by itself, so their live text comes from
 | [Voxtral Mini 4B Realtime](https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602) | Speech LLM | Apache-2.0 | Under 500 ms | ggml or vLLM |
 | [Parakeet Unified 0.6B](https://huggingface.co/nvidia/parakeet-unified-en-0.6b) | Transducer, English | NVIDIA open model licence | Set by chunk size | Not checked |
 | [GigaAM v4](https://huggingface.co/ai-sage/GigaAM-v4), [Multilingual v2](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2) | Transducer | MIT | 160, 320 or 640 ms | See [below](#models-new-in-onnx-asr-0130) |
-| VibeVoice streaming (#29) | Speech LLM | Not checked | Not checked | Not checked |
+| VibeVoice streaming (#29) | Speech LLM | MIT | Not checked | Not checked |
 | Moonshine Streaming | Encoder-decoder | Not checked | Not checked | ggml lists it |
 
 Nemotron and GigaAM are the closest to what we have, because both are transducers,
@@ -462,7 +464,7 @@ Rated from their model cards. None has been run here.
 
 | Model | Languages | Licence | Streams | R9700 route | Word times | What it takes |
 |---|---|---|---|---|---|---|
-| [GigaAM Multilingual v2](https://huggingface.co/istupakov/gigaam-multilingual-v2-onnx), 776M | 21, with English | MIT | **Yes**, in its own package. onnx-asr's files are the offline version; it can export a streaming ONNX | Encoder may suit MIGraphX, not tried; GGUF files exist | From its tokens | A driver on the Parakeet loop, plus its language input. **The most useful here**, because it streams and covers so much |
+| [GigaAM Multilingual v2](https://huggingface.co/istupakov/gigaam-multilingual-v2-onnx), 776M | 21, with English | MIT | **Yes**, in its own package. onnx-asr's files are the offline version; it can export a streaming ONNX | Encoder may suit MIGraphX, not tried; GGUF files exist | From its tokens | A driver on the Parakeet loop, plus its own features and language input. **The most useful here**, because it streams and covers so much |
 | [GigaAM v4](https://huggingface.co/istupakov/gigaam-v4-onnx), 238M | Russian, English | MIT | **Yes**, the same way | The same | From its tokens | The same driver. The smallest that streams |
 | [Orukeet](https://huggingface.co/oruk/orukeet), 627M | 25, as Parakeet v3 | CC-BY-SA-4.0 | No | Its ONNX file is int8 only, which MIGraphX can't be expected to load; GGUF and PyTorch versions exist | From its tokens | A catalogue entry: a Parakeet v3 fine-tune on the step 3 driver. It needs the fp32 rule changed too |
 | [Vosk Tajik](https://huggingface.co/alphacep/vosk-model-tajik) | Tajik | Apache-2.0 | No | Not checked | From its tokens | A new loop, for one language. Last |
@@ -524,7 +526,6 @@ the file can't do. The same question goes on the checklist for every new export.
 ## Staying on onnx-asr 0.12.0
 
 **#134 (onnx-asr 0.13.0) doesn't merge.** Its new tables change some int8 and
-Whisper words, which would blur the comparison that steps 2 to 4 rely on. That is the
-reason, not that 0.13.0 hears less: two processors differ by more than its tables do.
-The fp16 clamp it adds comes with step 3, and its new models wait for step 5. If
+Whisper words, which would blur the comparison that steps 2 to 4 rely on. The
+fp16 clamp it adds comes with step 3, and its new models wait for step 5. If
 onnx-asr stays, it can move to a newer version then.
