@@ -20,7 +20,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 
-from . import aligner, retime, spoken
+from . import aligner, numerals, retime, spoken
 from .audio import load_audio
 from .chunker import FRAME, frame_rms, plan_chunks, silero_speech, slice_chunks, speech_segments
 from .config import (
@@ -1825,6 +1825,38 @@ async def _drop_made_up_ends(
     return kept
 
 
+async def _hear_numerals(
+    request: Request, files: Sequence[_PreparedAudio], results: Sequence[Any], model_key: str
+) -> List[Any]:
+    """`results`, every file's pieces in order, with each chapter number
+    Parakeet spelled wrong in Roman numerals as it was said (numerals.py). If
+    decoding one again fails, what was heard stands."""
+    results = list(results)
+    if _family(model_key.partition(":")[0]) != "parakeet":
+        return results  # Whisper returns no token times to find the number by
+    loop, pool = asyncio.get_running_loop(), request.app.state.audio_pool
+
+    def heard(decodes: Sequence[Any]) -> List[numerals.Heard]:
+        return [numerals.Heard(info["tokens"], info["timestamps"]) for info in map(_extract, decodes)]
+
+    def find() -> List[numerals.Check]:
+        return numerals.checks([piece for prepared in files for piece in prepared.pieces], heard(results), TARGET_SR)
+
+    found = find() if len(results) < 2 else await loop.run_in_executor(pool, find)
+    if not found:
+        return results
+    try:
+        again = await _infer(request, [clip for check in found for clip in check.clips], model_key)
+        changed = numerals.corrected(heard(results), found, heard(again))
+    except Exception:  # never a failed request for a check
+        logger.exception("decoding %d Roman numerals again failed; keeping them", len(found))
+        return results
+    for at, (tokens, times) in changed.items():
+        results[at] = SimpleNamespace(text=_decoded(tokens), tokens=tokens, timestamps=times)
+    logger.info("decoded %d Roman numerals again; %d pieces changed", len(found), len(changed))
+    return results
+
+
 def _verbose_json(
     language: str,
     duration: float,
@@ -2398,6 +2430,7 @@ async def transcribe(
     infer_started = time.perf_counter()
     results = await _infer(request, prepared.pieces, model_key)
     results = await _redo_stalled(request, [prepared], results, model_key)
+    results = await _hear_numerals(request, [prepared], results, model_key)
     results = await _drop_made_up_ends(request, [prepared], results, model_key)
     infer_ms = (time.perf_counter() - infer_started) * 1000
 
@@ -2539,6 +2572,7 @@ async def transcribe_batch(
     flattened = [piece for item in prepared_files for piece in item.pieces]
     flat_results = await _infer(request, flattened, model_key)
     flat_results = await _redo_stalled(request, prepared_files, flat_results, model_key)
+    flat_results = await _hear_numerals(request, prepared_files, flat_results, model_key)
     flat_results = await _drop_made_up_ends(request, prepared_files, flat_results, model_key)
 
     # The batch endpoint takes no `language`: the default decides, unless the
