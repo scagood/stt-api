@@ -103,10 +103,10 @@ async def test_lifespan_warms_up_before_reporting_ready(monkeypatch):
     app = FastAPI()
 
     class _StubModel:
-        def recognize(self, wav):
+        def transcribe(self, clips):
             ready_during_warmup.append(bool(getattr(app.state, "ready", False)))
-            assert getattr(wav, "size", 0) > 0
-            return types.SimpleNamespace(text="", tokens=[], timestamps=[])
+            assert [clip.samples.size > 0 for clip in clips] == [True]
+            return [types.SimpleNamespace(text="", tokens=[], timestamps=[])]
 
     stub = _StubModel()
     monkeypatch.setattr(main, "load_model", lambda *a, **k: stub)
@@ -125,13 +125,13 @@ async def test_lifespan_warms_up_before_reporting_ready(monkeypatch):
 async def test_lifespan_reports_ready_when_warmup_is_disabled(monkeypatch):
     from fastapi import FastAPI
 
-    recognized = []
+    transcribed = []
     app = FastAPI()
 
     class _StubModel:
-        def recognize(self, wav):
-            recognized.append(wav)
-            return types.SimpleNamespace(text="", tokens=[], timestamps=[])
+        def transcribe(self, clips):
+            transcribed.append(clips)
+            return [types.SimpleNamespace(text="", tokens=[], timestamps=[])]
 
     stub = _StubModel()
     monkeypatch.setattr(main, "load_model", lambda *a, **k: stub)
@@ -141,7 +141,7 @@ async def test_lifespan_reports_ready_when_warmup_is_disabled(monkeypatch):
 
     async with main.lifespan(app):
         assert app.state.ready is True
-        assert recognized == []
+        assert transcribed == []
 
 
 @pytest.mark.asyncio
@@ -156,7 +156,7 @@ async def test_lifespan_fails_startup_when_warmup_fails(monkeypatch):
     app = FastAPI()
 
     class _BrokenModel:
-        def recognize(self, _wav):
+        def transcribe(self, _clips):
             raise RuntimeError("kernel selection failed")
 
     stub = _BrokenModel()

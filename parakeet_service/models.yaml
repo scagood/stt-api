@@ -8,18 +8,17 @@
 # as *name; the service itself only reads `models` and `aligners`. Quote every
 # language code: a bare no (Norwegian) is YAML for false.
 #
-# One entry per model: what every precision of it shares (family, the
-# onnx-asr model type that runs it, languages, chunk lengths) and, per
-# quantization, the repo and the commit it is pinned to. An upstream change
-# reaches us only when a revision is bumped.
+# One entry per model: what every precision of it shares (the driver that runs
+# it, its author, languages, chunk lengths) and, per quantization, the repo and
+# the commit it is pinned to. An upstream change reaches us only when a revision
+# is bumped.
 #
-# By default a quantization loads the files onnx-asr
-# (https://github.com/istupakov/onnx-asr) reads from where fp32 exports of that
-# model type keep them (ONNX_ASR_DEFAULT_FILES in config.py): for Parakeet
+# By default a quantization loads the files its driver reads from where fp32
+# exports for it keep them (DRIVER_DEFAULT_FILES in config.py): for Parakeet
 # encoder-model.onnx and decoder_joint-model.onnx at the repo root, for Whisper
 # onnx/encoder_model.onnx and onnx/decoder_model_merged.onnx, plus the vocab and
 # config files at the root. `files` names whatever differs, mapping the name
-# onnx-asr reads to the path in the repo: every other precision's model files,
+# the driver reads to the path in the repo: every other precision's model files,
 # and any external-data files, under the name their .onnx refers to (nothing is
 # looked up). Two quantizations of a model that would load the same files are
 # refused, which catches a `files` left out.
@@ -89,10 +88,10 @@ models:
   #         encoder-model.int8.onnx, decoder_joint-model.int8.onnx
   #   (each also vocab.txt and config.json from the same repo)
   # Its encoders have no padding mask: a batch of clips of different lengths
-  # comes back as NaN, so those run one at a time (model._mixes_lengths).
+  # comes back as NaN, so those run one at a time (NemoTdt._mixes_lengths).
   parakeet-v3:
-    family: parakeet
-    onnx_asr_type: nemo-conformer-tdt
+    driver: nemo-conformer-tdt
+    owned_by: nvidia
     languages: *parakeet-v3
     chunk_target_sec: 60.0
     chunk_max_sec: 75.0
@@ -122,8 +121,8 @@ models:
           encoder-model.onnx: int8/encoder-model.int8.onnx
           decoder_joint-model.onnx: int8/decoder_joint-model.int8.onnx
   parakeet-v2:
-    family: parakeet
-    onnx_asr_type: nemo-conformer-tdt
+    driver: nemo-conformer-tdt
+    owned_by: nvidia
     languages: *english
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0
@@ -146,8 +145,8 @@ models:
           encoder-model.onnx: encoder-model.int8.onnx
           decoder_joint-model.onnx: decoder_joint-model.int8.onnx
   whisper-tiny:
-    family: whisper
-    onnx_asr_type: whisper
+    driver: whisper
+    owned_by: openai
     languages: *whisper
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0
@@ -168,8 +167,8 @@ models:
           encoder_model.onnx: onnx/encoder_model_int8.onnx
           decoder_model_merged.onnx: onnx/decoder_model_merged_int8.onnx
   whisper-tiny.en:
-    family: whisper
-    onnx_asr_type: whisper
+    driver: whisper
+    owned_by: openai
     languages: *english
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0
@@ -190,8 +189,8 @@ models:
           encoder_model.onnx: onnx/encoder_model_int8.onnx
           decoder_model_merged.onnx: onnx/decoder_model_merged_int8.onnx
   whisper-base:
-    family: whisper
-    onnx_asr_type: whisper
+    driver: whisper
+    owned_by: openai
     languages: *whisper
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0
@@ -212,8 +211,8 @@ models:
           encoder_model.onnx: onnx/encoder_model_int8.onnx
           decoder_model_merged.onnx: onnx/decoder_model_merged_int8.onnx
   whisper-base.en:
-    family: whisper
-    onnx_asr_type: whisper
+    driver: whisper
+    owned_by: openai
     languages: *english
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0
@@ -234,8 +233,8 @@ models:
           encoder_model.onnx: onnx/encoder_model_int8.onnx
           decoder_model_merged.onnx: onnx/decoder_model_merged_int8.onnx
   whisper-small:
-    family: whisper
-    onnx_asr_type: whisper
+    driver: whisper
+    owned_by: openai
     languages: *whisper
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0
@@ -256,8 +255,8 @@ models:
           encoder_model.onnx: onnx/encoder_model_int8.onnx
           decoder_model_merged.onnx: onnx/decoder_model_merged_int8.onnx
   whisper-small.en:
-    family: whisper
-    onnx_asr_type: whisper
+    driver: whisper
+    owned_by: openai
     languages: *english
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0
@@ -278,8 +277,8 @@ models:
           encoder_model.onnx: onnx/encoder_model_int8.onnx
           decoder_model_merged.onnx: onnx/decoder_model_merged_int8.onnx
   whisper-medium:
-    family: whisper
-    onnx_asr_type: whisper
+    driver: whisper
+    owned_by: openai
     languages: *whisper
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0
@@ -300,8 +299,8 @@ models:
           encoder_model.onnx: onnx/encoder_model_int8.onnx
           decoder_model_merged.onnx: onnx/decoder_model_merged_int8.onnx
   whisper-medium.en:
-    family: whisper
-    onnx_asr_type: whisper
+    driver: whisper
+    owned_by: openai
     languages: *english
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0
@@ -322,8 +321,8 @@ models:
           encoder_model.onnx: onnx/encoder_model_quantized.onnx
           decoder_model_merged.onnx: onnx/decoder_model_merged_quantized.onnx
   whisper-large-v3:
-    family: whisper
-    onnx_asr_type: whisper
+    driver: whisper
+    owned_by: openai
     languages: *whisper
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0
@@ -347,8 +346,8 @@ models:
           encoder_model.onnx: onnx/encoder_model_int8.onnx
           decoder_model_merged.onnx: onnx/decoder_model_merged_int8.onnx
   whisper-large-v3-turbo:
-    family: whisper
-    onnx_asr_type: whisper
+    driver: whisper
+    owned_by: openai
     languages: *whisper
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0

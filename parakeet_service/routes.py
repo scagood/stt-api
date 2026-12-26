@@ -48,7 +48,8 @@ from .config import (
     UPLOAD_READ_CHUNK_BYTES,
     logger,
 )
-from .model import ModelLoadError, loaded_models, runtime_status, variant_key
+from .driver import Traits
+from .model import DRIVERS, ModelLoadError, loaded_models, runtime_status, variant_key
 from .schemas import (
     AlignerCard,
     Alignment,
@@ -206,28 +207,27 @@ def _variant(model_name: str, quantization: Optional[str]) -> str:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
-def _family(model_name: str) -> str:
-    return MODEL_CONFIGS[model_name]["family"]
+def _traits(model_name: str) -> Traits:
+    return DRIVERS[MODEL_CONFIGS[model_name]["driver"]].traits
 
 
 def _chunk_bounds(model_name: str) -> Tuple[float, float, float, float]:
     """(target, max, min, context) seconds for chunking this model (models.yaml).
-    Context (PARAKEET_CHUNK_CONTEXT_SEC) is Parakeet's only: Whisper returns no
-    word times to trim it back out by."""
+    Context (PARAKEET_CHUNK_CONTEXT_SEC) is only for a model that gives word
+    times to trim it back out by: Parakeet, not Whisper."""
     config = MODEL_CONFIGS[model_name]
     target, maximum = config["chunk_target_sec"], config["chunk_max_sec"]
-    context = min(CHUNK_CONTEXT_SEC, maximum / 4) if config["family"] == "parakeet" else 0.0
+    context = min(CHUNK_CONTEXT_SEC, maximum / 4) if _traits(model_name).token_times else 0.0
     return target, maximum, min(CHUNK_MIN_SEC, target), context
 
 
 def _encoder_step(model_name: str) -> int:
     """Samples per step of the model's encoder, for plan_chunks to keep a
-    long silence's cut off: Parakeet's steps 80 ms (8 of its 10 ms frames),
-    and input that ends there just after speech, a whole number of steps
-    long, makes it add a word that was never said ("her and | Chapter
-    five"), where 10 ms more of the silence doesn't (#123). Whisper hears a
-    fixed 30 s window: 0, none."""
-    return TARGET_SR * 8 // 100 if _family(model_name) == "parakeet" else 0
+    long silence's cut off: Parakeet's steps 80 ms, and input that ends there
+    just after speech, a whole number of steps long, makes it add a word that
+    was never said ("her and | Chapter five"), where 10 ms more of the silence
+    doesn't (#123). Whisper hears a fixed 30 s window: 0, none."""
+    return _traits(model_name).step_samples or 0
 
 
 def _validate_format(response_format: str) -> str:
@@ -1571,8 +1571,8 @@ async def _redo_stalled(
     its own (_redo_stretches), which only adds words. A redo that fails
     keeps what was heard."""
     results = list(results)
-    if _family(model_key.partition(":")[0]) != "parakeet":
-        return results  # Whisper returns no token times to find a skip by
+    if not _traits(model_key.partition(":")[0]).token_times:
+        return results  # Whisper: no token times to find a skip by
     if all(len(prepared.pieces) <= 1 for prepared in files) and not any(
         _untimed(prepared, [result]) for prepared, result in zip([p for p in files if p.pieces], results)
     ):
@@ -1783,8 +1783,8 @@ async def _drop_made_up_ends(
     hours of audio, that is a scan of every token. If decoding the endings
     again fails, what was heard stands."""
     results = list(results)
-    if not CHECK_ENDINGS or _family(model_key.partition(":")[0]) != "parakeet":
-        return results  # Whisper returns no token times to find the words by
+    if not CHECK_ENDINGS or not _traits(model_key.partition(":")[0]).token_times:
+        return results  # Whisper: no token times to find the words by
     loop, pool = asyncio.get_running_loop(), request.app.state.audio_pool
 
     async def run(work: Callable[..., Any], *args: Any) -> Any:
@@ -1994,9 +1994,10 @@ def _model_card(name: str) -> Dict[str, Any]:
         "object": "model",
         "created": _MODEL_CREATED,
         # The model's author; each quantization is someone's ONNX export of it.
-        "owned_by": "openai" if _family(name) == "whisper" else "nvidia",
+        "owned_by": config["owned_by"],
         "language": config["languages"],
         "quantizations": list(config["quantizations"]),
+        "word_times": _traits(name).token_times,
         "task": "automatic-speech-recognition",
     }
 
@@ -2360,7 +2361,6 @@ async def transcribe(
     model, quantization = _named(model, "model", quantization)
     model_name = _validate_model(model)
     model_key = _variant(model_name, quantization)
-    family = _family(model_name)
     target_sec, max_sec, min_sec, context_sec = _chunk_bounds(model_name)
     output_format = _validate_format(response_format)
     granularities = set(timestamp_granularities or []) | set(
@@ -2381,8 +2381,8 @@ async def transcribe(
     # and only when the request names an aligner and the language is known —
     # never auto-detected for a multilingual Whisper request.
     want_words = output_format == "verbose_json" and "word" in granularities and (
-        family == "parakeet"
-        or (family == "whisper" and choice is not None and (heard or "").strip() not in ("", "auto"))
+        _traits(model_name).token_times
+        or (choice is not None and (heard or "").strip() not in ("", "auto"))
     )
     if want_words and choice is not None:
         _validate_aligner_language(choice[0], heard)

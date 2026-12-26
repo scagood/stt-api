@@ -6,12 +6,11 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 # Import config before ONNX Runtime so thread-pool environment limits are active.
 from .config import (
-    BATCHED,
     MODEL_CACHE_SIZE,
     MODEL_CONFIGS,
     ORT_INTER_THREADS,
@@ -21,46 +20,32 @@ from .config import (
     WARMUP_SEC,
     logger,
 )
+from .driver import Driver
+from .onnx_asr_driver import NemoTdt, Whisper
 from .providers import build_sess_options, resolve_providers
 
 import numpy as np
-import onnx_asr
 import onnxruntime as ort
 
-_ModelKey = Tuple[str, bool]
+# The driver that runs a model, by its catalog entry's `driver` (the keys of
+# config.DRIVER_DEFAULT_FILES).
+DRIVERS = {"nemo-conformer-tdt": NemoTdt, "whisper": Whisper}
+
 # Each loaded model and when it was last asked for (time.monotonic()), least
 # recently used first.
-_MODELS: "OrderedDict[_ModelKey, Tuple[object, float]]" = OrderedDict()
+_MODELS: "OrderedDict[str, Tuple[Driver, float]]" = OrderedDict()
 # _MODEL_LOCK guards the cache (_MODELS, _RUNTIMES, _LOADING) and is only held
 # briefly: every inference (get_model) and /health take it. A load runs under
 # its model's own lock in _LOADING instead: a first load downloads up to a few
 # GB and builds the sessions, which should hold up only callers of that model
 # (they get its result, not a second download), not hits on loaded ones.
 _MODEL_LOCK = threading.RLock()
-_LOADING: Dict[_ModelKey, threading.Lock] = {}
+_LOADING: Dict[str, threading.Lock] = {}
 _RUNTIMES: Dict[str, dict] = {}
 
 
 class ModelLoadError(RuntimeError):
     """A model could not be fetched or loaded. Nothing is cached: the next call retries."""
-
-
-def _session_provider_report(model: Any) -> Dict[str, List[str]]:
-    report: Dict[str, List[str]] = {}
-    candidates = [("model", model), ("asr", getattr(model, "asr", None))]
-    for prefix, candidate in candidates:
-        if candidate is None:
-            continue
-        for attribute in ("_model", "_encoder", "_decoder", "_decoder_joint"):
-            session = getattr(candidate, attribute, None)
-            get_providers = getattr(session, "get_providers", None)
-            if callable(get_providers):
-                report[f"{prefix}.{attribute}"] = list(get_providers())
-    return report
-
-
-def _validate_gpu_binding(name: str, model: Any) -> None:
-    _check_gpu_binding(name, _session_provider_report(model))
 
 
 def _check_gpu_binding(name: str, report: Dict[str, List[str]]) -> None:
@@ -139,7 +124,7 @@ def _external_tensors(graph) -> List[Any]:
 
 
 def _model_files(variant: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
-    """A variant's files, by the names onnx-asr expects (models.yaml "files"),
+    """A variant's files, by the names its driver expects (models.yaml "files"),
     read straight from the HF cache, and the folder ORT reads external data
     from, if any (session.model_external_initializers_file_folder_path).
 
@@ -184,112 +169,46 @@ def _model_files(variant: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]
     return files, data_dir
 
 
-def _build_asr(onnx_asr_type: str, files: Dict[str, Any], providers, sess_options):
-    """onnx_asr.load_model() for files that aren't in one folder: what its
-    Manager.create_asr() does, with the files handed over by role instead of
-    found by globbing a directory. Leans on onnx-asr internals (the resolver's
-    model types, Manager's factories); tests/test_onnx_asr_contract.py checks
-    them against the installed onnx-asr.
-    """
-    from onnx_asr.loader import Manager
-    from onnx_asr.onnx import update_onnx_providers
-
-    model_type = _onnx_asr_model_type(onnx_asr_type)
-    manager = Manager(sess_options, providers)
-    config = update_onnx_providers(
-        manager.default_onnx_config, excluded_providers=model_type._get_excluded_providers()
-    )
-    by_role = _files_by_role(model_type, files)
-    return manager._create_asr_adapter(model_type(by_role, manager._create_preprocessor, config))
-
-
-def _onnx_asr_model_type(onnx_asr_type: str):
-    """The onnx-asr model class for a models.yaml onnx_asr_type."""
-    from onnx_asr.loader import create_asr_resolver
-
-    # The resolver only picks the class here: a type name it knows never
-    # reaches the directory or the hub, so any path will do.
-    return create_asr_resolver(onnx_asr_type, ".", offline=True).model_type
-
-
-def _files_by_role(model_type, files: Dict[str, Any]) -> Dict[str, Any]:
-    """`files` (keyed by the names onnx-asr expects) keyed by the role the
-    model class reads each from, matched as its resolver globs a directory."""
-    patterns = model_type._get_model_files(None)
-    if "config.json" in files:
-        patterns["config"] = "config.json"
-    by_role = {}
-    for role, pattern in patterns.items():
-        matches = [n for n in files if PurePosixPath(n).full_match(pattern)]
-        if len(matches) != 1:
-            raise ValueError(
-                f"{model_type.__name__} needs exactly one file matching {pattern!r} for "
-                f"{role!r}; models.yaml gives {matches or 'none'}"
-            )
-        by_role[role] = files[matches[0]]
-    return by_role
-
-
-def _mixes_lengths(asr) -> bool:
-    """Whether `asr` (an onnx-asr NeMo model) can hear clips of different
-    lengths in one batch, padded to the longest. An encoder exported without a
-    padding mask can't: Olicorne's parakeet-v3 (models.yaml) answers such a
-    batch with NaN for every clip, which decodes to a run of "<unk>". Asked of
-    the encoder itself, so it holds for any catalog's export."""
-    lengths = np.array([TARGET_SR, TARGET_SR // 2], dtype=np.int64)
-    waveforms = np.stack([warmup_waveform(1.0)] * 2)
-    waveforms[1, lengths[1]:] = 0.0
-    try:
-        encoded, encoded_lengths = asr._encode(*asr._preprocessor(waveforms, lengths))
-    except Exception as exc:
-        logger.warning("Trying a batch of two lengths failed: %s: %s", type(exc).__name__, exc)
-        return False
-    # Only the frames that are decoded: padding may hold anything.
-    return not any(np.isnan(row[:n]).any() for row, n in zip(encoded, encoded_lengths))
-
-
-def load_model(key: str, *, with_timestamps: bool = True):
+def load_model(key: str) -> Driver:
     """Load (or return the cached) model for a variant_key() key."""
-    cache_key = (key, with_timestamps)
-
     with _MODEL_LOCK:
-        cached = _cache_hit(cache_key)
+        cached = _cache_hit(key)
         if cached is not None:
             return cached
-        loading = _LOADING.setdefault(cache_key, threading.Lock())
+        loading = _LOADING.setdefault(key, threading.Lock())
     # Held through the check and the load, so a caller that waited here finds
     # the model the one before it loaded (or, after a failure, tries again).
     with loading:
         with _MODEL_LOCK:
-            cached = _cache_hit(cache_key)
+            cached = _cache_hit(key)
             if cached is not None:
                 return cached
-        model, runtime = _load(key, with_timestamps)
+        model, runtime = _load(key)
         with _MODEL_LOCK:
-            _MODELS[cache_key] = (model, time.monotonic())
+            _MODELS[key] = (model, time.monotonic())
             _RUNTIMES[key] = runtime
             # ponytail: LRU cap, drop least-recent so a many-model sweep fits RAM.
             evicted = []
             while MODEL_CACHE_SIZE and len(_MODELS) > MODEL_CACHE_SIZE:
                 evicted.append(_MODELS.popitem(last=False))
         # Their sessions go when `evicted` does: here, not under _MODEL_LOCK.
-        for (evicted_key, _timestamps), _entry in evicted:
+        for evicted_key, _entry in evicted:
             logger.info("Evicted %s (cache size %d)", evicted_key, MODEL_CACHE_SIZE)
         logger.info("Loaded %s", key)
         return model
 
 
-def _cache_hit(cache_key: _ModelKey):
-    """The cached model for `cache_key`, now the most recently used, or None.
+def _cache_hit(key: str) -> Optional[Driver]:
+    """The cached model for `key`, now the most recently used, or None.
     Call under _MODEL_LOCK."""
-    cached = _MODELS.pop(cache_key, None)
+    cached = _MODELS.pop(key, None)
     if cached is None:
         return None
-    _MODELS[cache_key] = (cached[0], time.monotonic())
+    _MODELS[key] = (cached[0], time.monotonic())
     return cached[0]
 
 
-def _load(key: str, with_timestamps: bool):
+def _load(key: str) -> Tuple[Driver, dict]:
     """Download and build the model for `key`: (model, its _runtime()). Slow
     on a first download, so never call it under _MODEL_LOCK. Raises
     ModelLoadError."""
@@ -313,38 +232,25 @@ def _load(key: str, with_timestamps: bool):
             session_options.add_session_config_entry(
                 "session.model_external_initializers_file_folder_path", data_dir
             )
-        model = _build_asr(config["onnx_asr_type"], files, providers, session_options)
-        # Verified on onnx_asr 0.12.0 (whisper-tiny): .with_timestamps() works
-        # for Whisper, but the standard onnx-community/whisper-* repos carry no
-        # alignment heads, so it returns empty tokens/timestamps — text only.
-        # The token/timestamp shape _stitch consumes is Parakeet TDT's anyway,
-        # so keep Whisper on the plain text adapter (its .recognize() returns the
-        # transcript string). Whisper word times would come from forced-aligning
-        # that transcript against the audio, not from the model.
-        if with_timestamps and config["family"] == "parakeet":
-            model = model.with_timestamps()
-        _validate_gpu_binding(key, model)
-        # Whisper pads every clip to its 30 s window, so its lengths never differ.
-        if BATCHED and config["family"] == "parakeet":
-            model.mixes_lengths = _mixes_lengths(model.asr)
-            if not model.mixes_lengths:
-                logger.info("%s can't batch clips of different lengths: they run one at a time", key)
+        model = DRIVERS[config["driver"]](files, providers, session_options)
+        report = model.placement()
+        _check_gpu_binding(key, report)
     except Exception as exc:
         error = ModelLoadError(f"Model {key!r} could not be loaded: {type(exc).__name__}: {exc}")
         logger.exception("%s", error)
         raise error from exc
-    return model, _runtime(providers, _session_provider_report(model))
+    return model, _runtime(providers, report)
 
 
-def get_model(key: str):
-    return load_model(key, with_timestamps=True)
+def get_model(key: str) -> Driver:
+    return load_model(key)
 
 
-def cached_model(key: str):
+def cached_model(key: str) -> Optional[Driver]:
     """get_model()'s model if it is already loaded, else None. Never loads,
     and only takes _MODEL_LOCK briefly, so it is safe on the event loop."""
     with _MODEL_LOCK:
-        return _cache_hit((key, True))
+        return _cache_hit(key)
 
 
 def evict_idle(timeout: float) -> List[str]:
@@ -359,7 +265,7 @@ def evict_idle(timeout: float) -> List[str]:
     with _MODEL_LOCK:
         while _MODELS and next(iter(_MODELS.values()))[1] <= cutoff:
             idle.append(_MODELS.popitem(last=False))
-    keys = [key for (key, _timestamps), _entry in idle]
+    keys = [key for key, _entry in idle]
     # Tear their sessions down here, not under the lock every get_model() takes.
     del idle
     for key in keys:
@@ -397,11 +303,10 @@ def warmup_waveform(seconds: float | None = None) -> np.ndarray:
 
 def loaded_models() -> List[str]:
     with _MODEL_LOCK:
-        return sorted({key for key, _timestamps in _MODELS})
+        return sorted(_MODELS)
 
 
 def runtime_status() -> Dict[str, dict]:
     """_runtime() for each loaded model, by variant key."""
     with _MODEL_LOCK:
-        loaded = {key for key, _timestamps in _MODELS}
-        return {key: _RUNTIMES[key] for key in sorted(loaded) if key in _RUNTIMES}
+        return {key: _RUNTIMES[key] for key in sorted(_MODELS) if key in _RUNTIMES}

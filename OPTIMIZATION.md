@@ -157,6 +157,8 @@ stt-api/
     ├── chunker.py               # Silero-VAD auto-chunking
     ├── providers.py             # Where ORT sessions run: options, CUDA or CPU
     ├── model.py                 # Model loading and cache
+    ├── driver.py                # What the service asks of any speech model
+    ├── onnx_asr_driver.py       # Parakeet and Whisper, run by onnx-asr
     ├── batchworker.py           # InferencePool (CPU) + BatchWorker (GPU)
     ├── aligner.py               # CTC forced alignment for word timestamps
     ├── spoken.py                # Spoken-form numbers, money and units

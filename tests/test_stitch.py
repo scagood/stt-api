@@ -1204,7 +1204,7 @@ async def test_the_log_names_ten_pieces_and_counts_the_rest(caplog):
 async def test_whisper_is_never_decoded_again(monkeypatch):
     # No token times to find a skip by: a whole text is no skip
     monkeypatch.setattr(routes, "_stalled", lambda *_args: pytest.fail("Whisper was scanned"))
-    whisper = next(name for name, config in routes.MODEL_CONFIGS.items() if config["family"] == "whisper")
+    whisper = next(name for name, config in routes.MODEL_CONFIGS.items() if config["driver"] == "whisper")
     results = [_result([], [])]
     worker = _Redo([])
     prepared = _one_piece(30.0, speech=_samples([(0.0, 30.0)]))

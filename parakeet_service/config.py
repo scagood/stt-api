@@ -108,11 +108,11 @@ if HF_OFFLINE:
 # replaces the built-in catalog wholesale. Either way it is validated here, so a
 # broken catalog stops the service at startup rather than at a request.
 
-# What onnx-asr reads from a model folder, by the model type that runs it, and
+# The files each driver (model.DRIVERS) reads, by the names it knows them by, and
 # where each file sits in the repo unless an entry's "files" says otherwise: the
 # fp32 layout of that type's usual exports (istupakov's for Parakeet,
 # onnx-community's for Whisper). Other precisions name their own files.
-ONNX_ASR_DEFAULT_FILES = {
+DRIVER_DEFAULT_FILES = {
     "nemo-conformer-tdt": {
         "encoder-model.onnx": "encoder-model.onnx",
         "decoder_joint-model.onnx": "decoder_joint-model.onnx",
@@ -127,10 +127,7 @@ ONNX_ASR_DEFAULT_FILES = {
         "config.json": "config.json",
     },
 }
-# How routes.py treats a model's output: Parakeet's TDT tokens carry word times,
-# Whisper returns text only.
-MODEL_FAMILIES = {"parakeet", "whisper"}
-_KEYS = {"family", "onnx_asr_type", "languages", "chunk_target_sec", "chunk_max_sec", "quantizations"}
+_KEYS = {"driver", "owned_by", "languages", "chunk_target_sec", "chunk_max_sec", "quantizations"}
 _REVISION = re.compile(r"[0-9a-f]{40}")
 # A language as requests, the catalog's aligners and the default all name it:
 # a bare ISO 639-1 code ("en"), no region, no case, no full name.
@@ -149,14 +146,12 @@ def validate_catalog(models: Dict[str, Any]) -> None:
             raise ValueError(f"{name}: an entry must be a mapping")
         if missing := _KEYS - entry.keys():
             raise ValueError(f"{name}: missing {sorted(missing)}")
-        if not isinstance(entry["family"], str) or entry["family"] not in MODEL_FAMILIES:
-            raise ValueError(f"{name}: family {entry['family']!r} is not one of {sorted(MODEL_FAMILIES)}")
-        onnx_asr_type = entry["onnx_asr_type"]
-        if not isinstance(onnx_asr_type, str) or onnx_asr_type not in ONNX_ASR_DEFAULT_FILES:
-            raise ValueError(
-                f"{name}: onnx_asr_type {onnx_asr_type!r} is not one of {sorted(ONNX_ASR_DEFAULT_FILES)}"
-            )
-        defaults = ONNX_ASR_DEFAULT_FILES[onnx_asr_type]
+        driver = entry["driver"]
+        if not isinstance(driver, str) or driver not in DRIVER_DEFAULT_FILES:
+            raise ValueError(f"{name}: driver {driver!r} is not one of {sorted(DRIVER_DEFAULT_FILES)}")
+        defaults = DRIVER_DEFAULT_FILES[driver]
+        if not isinstance(entry["owned_by"], str):
+            raise ValueError(f"{name}: owned_by must be a string, the model's author")
         languages = entry["languages"]
         if not isinstance(languages, list) or not languages or not all(isinstance(x, str) for x in languages):
             # A bare `no` (Norwegian) arrives as False: quote language codes.
@@ -180,12 +175,12 @@ def validate_catalog(models: Dict[str, Any]) -> None:
                 raise ValueError(f"{where}: revision must be a quoted 40-character commit SHA")
             files = variant.get("files", {})
             if not isinstance(files, dict) or not all(isinstance(x, str) for x in (*files, *files.values())):
-                raise ValueError(f"{where}: files must map onnx-asr names to repo paths")
+                raise ValueError(f"{where}: files must map file names to repo paths")
             for extra in files.keys() - defaults.keys():
                 # Anything else is external data (possibly sharded, .data.000),
                 # named as its .onnx refers to it.
                 if not (any(extra.startswith(g) for g in graphs) and "data" in extra):
-                    raise ValueError(f"{where}: {extra!r} is neither a file onnx-asr reads nor external data")
+                    raise ValueError(f"{where}: {extra!r} is neither a file its driver reads nor external data")
             # A quantization that forgot its `files` would quietly load another's.
             key = (variant["repo"], variant["revision"], tuple(sorted({**defaults, **files}.items())))
             if key in loads:
@@ -193,7 +188,7 @@ def validate_catalog(models: Dict[str, Any]) -> None:
             loads[key] = quant
 
 
-# The fp32 files an aligner reads, by `aligner_type`, as ONNX_ASR_DEFAULT_FILES is for models.
+# The fp32 files an aligner reads, by `aligner_type`, as DRIVER_DEFAULT_FILES is for models.
 ALIGNER_DEFAULT_FILES = {
     "transformers-js": {"model.onnx": "onnx/model.onnx", "vocab.json": "vocab.json"},  # {token: id}
     "sherpa-onnx": {"model.onnx": "model.onnx", "tokens.txt": "tokens.txt"},  # "token id" lines
@@ -279,7 +274,7 @@ def load_catalog(path: Path) -> Dict[str, Any]:
     # Spell out every file here, so loading never has to know about defaults.
     for entry in catalog["models"].values():
         for variant in entry["quantizations"].values():
-            variant["files"] = {**ONNX_ASR_DEFAULT_FILES[entry["onnx_asr_type"]], **variant.get("files", {})}
+            variant["files"] = {**DRIVER_DEFAULT_FILES[entry["driver"]], **variant.get("files", {})}
     for entry in catalog["aligners"].values():
         for variant in entry["quantizations"].values():
             variant["files"] = {**ALIGNER_DEFAULT_FILES[entry["aligner_type"]], **variant.get("files", {})}

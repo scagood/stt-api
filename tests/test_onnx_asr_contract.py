@@ -1,5 +1,5 @@
 """stt-api builds onnx-asr models from files in the HF cache without the folder
-onnx_asr.load_model() wants (model._build_asr), which leans on onnx-asr
+onnx_asr.load_model() wants (onnx_asr_driver._build_asr), which leans on onnx-asr
 internals. These run against the installed onnx-asr and onnxruntime, so an
 onnx-asr upgrade that moves them fails here. Skipped without them (CI's unit
 job stubs both; its onnx-asr job installs them)."""
@@ -11,11 +11,14 @@ import json
 import numpy as np
 import pytest
 
-from parakeet_service import model as m
-from parakeet_service import providers
-from parakeet_service.config import MODEL_CONFIGS
+from parakeet_service import onnx_asr_driver
+from parakeet_service.config import DRIVER_DEFAULT_FILES, MODEL_CONFIGS
+from parakeet_service.driver import Clip, Result
+from parakeet_service.model import DRIVERS
+from parakeet_service.onnx_asr_driver import NemoTdt, Whisper
 
 pytest.importorskip("onnx_asr.loader")
+TimestampedResult = pytest.importorskip("onnx_asr.asr").TimestampedResult
 pytest.importorskip("onnx")
 _real_ort = pytest.importorskip("onnxruntime.capi.onnxruntime_inference_collection")
 
@@ -29,16 +32,16 @@ def _real_inference_session(monkeypatch):
 
 
 VARIANTS = [
-    pytest.param(config["onnx_asr_type"], variant["files"], id=f"{name}:{quant}")
+    pytest.param(config["driver"], variant["files"], id=f"{name}:{quant}")
     for name, config in MODEL_CONFIGS.items()
     for quant, variant in config["quantizations"].items()
 ]
 
 
-@pytest.mark.parametrize("onnx_asr_type, files", VARIANTS)
-def test_every_catalog_variant_fills_every_role_its_model_reads(onnx_asr_type, files):
-    model_type = m._onnx_asr_model_type(onnx_asr_type)
-    by_role = m._files_by_role(model_type, {name: name for name in files})
+@pytest.mark.parametrize("driver, files", VARIANTS)
+def test_every_catalog_variant_fills_every_role_its_model_reads(driver, files):
+    model_type = onnx_asr_driver._onnx_asr_model_type(DRIVERS[driver].onnx_asr_type)
+    by_role = onnx_asr_driver._files_by_role(model_type, {name: name for name in files})
     assert set(by_role) >= set(model_type._get_model_files(None))
 
 
@@ -57,7 +60,7 @@ def _graph(path, inputs, outputs):
     onnx.save_model(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10), path)
 
 
-def _fake_files(tmp_path, onnx_asr_type, names):
+def _fake_files(tmp_path, names):
     files = {}
     for name in names:
         path = tmp_path / name
@@ -78,15 +81,19 @@ def _fake_files(tmp_path, onnx_asr_type, names):
     return files
 
 
-@pytest.mark.parametrize("onnx_asr_type", sorted({c["onnx_asr_type"] for c in MODEL_CONFIGS.values()}))
-def test_builds_each_model_type_from_files_outside_one_folder(tmp_path, onnx_asr_type):
-    names = next(
-        v["files"] for c in MODEL_CONFIGS.values() if c["onnx_asr_type"] == onnx_asr_type
-        for v in c["quantizations"].values()
-    )
-    files = _fake_files(tmp_path, onnx_asr_type, names)
-    asr = m._build_asr(onnx_asr_type, files, ["CPUExecutionProvider"], None)
-    assert hasattr(asr, "recognize") and hasattr(asr, "with_timestamps")
+@pytest.mark.parametrize("driver", sorted(DRIVERS))
+def test_builds_each_driver_from_files_outside_one_folder(tmp_path, driver):
+    model = DRIVERS[driver](_fake_files(tmp_path, DRIVER_DEFAULT_FILES[driver]), ["CPUExecutionProvider"], None)
+    # The sessions' names are what /health lists, and what PARAKEET_USE_GPU=true checks.
+    decoder = "asr._decoder" if driver == "whisper" else "asr._decoder_joint"
+    assert model.placement() == {name: ["CPUExecutionProvider"] for name in ("asr._encoder", decoder)}
+
+
+def test_whisper_gives_text_without_times(tmp_path, monkeypatch):
+    model = Whisper(_fake_files(tmp_path, DRIVER_DEFAULT_FILES["whisper"]), ["CPUExecutionProvider"], None)
+    monkeypatch.setattr(model._adapter, "recognize", lambda clips: [f"{clip.size} samples" for clip in clips])
+    clips = [Clip(np.zeros(n, np.float32)) for n in (2, 3)]
+    assert model.transcribe(clips) == [Result("2 samples"), Result("3 samples")]
 
 
 def _encoder(path, guarded):
@@ -122,13 +129,26 @@ def _encoder(path, guarded):
     save_model(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10), path)
 
 
-@pytest.mark.parametrize("guarded", [True, False])
-def test_a_loaded_encoder_says_whether_it_can_mix_lengths(tmp_path, monkeypatch, guarded):
-    files = _fake_files(tmp_path, "nemo-conformer-tdt", MODEL_CONFIGS["parakeet-v3"]["quantizations"]["fp16"]["files"])
+@pytest.mark.parametrize(
+    "guarded, sizes, batches",
+    [
+        (True, [16000, 8000, 12000], [[16000], [8000], [12000]]),
+        (True, [16000, 16000], [[16000, 16000]]),
+        (False, [16000, 8000, 12000], [[16000, 8000, 12000]]),
+    ],
+    ids=["mixed", "equal", "mixed-with-a-mask"],
+)
+def test_clips_are_padded_together_only_when_the_encoder_can_tell(tmp_path, monkeypatch, guarded, sizes, batches):
+    files = _fake_files(tmp_path, DRIVER_DEFAULT_FILES["nemo-conformer-tdt"])
     _encoder(files["encoder-model.onnx"], guarded)
-    monkeypatch.setattr(m, "BATCHED", True)
-    for module in (m, providers):
-        monkeypatch.setattr(module, "USE_GPU", "false")
-    monkeypatch.setattr(m, "_model_files", lambda _variant: (files, None))
-    model, _runtime = m._load("parakeet-v3:fp16", True)
-    assert model.mixes_lengths is not guarded
+    model = NemoTdt(files, ["CPUExecutionProvider"], None)
+    heard = []
+
+    def recognize(clips):
+        heard.append([clip.size for clip in clips])
+        return [TimestampedResult(str(clip.size), [0.08], [str(clip.size)], [-0.5]) for clip in clips]
+
+    monkeypatch.setattr(model._timed, "recognize", recognize)
+    results = model.transcribe([Clip(np.zeros(n, np.float32)) for n in sizes])
+    assert results == [Result(str(n), [str(n)], [0.08], [-0.5]) for n in sizes]
+    assert heard == batches

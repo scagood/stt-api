@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import sys
 import threading
@@ -16,13 +17,28 @@ from parakeet_service import batchworker, config, main, providers, routes
 from parakeet_service import model as m
 
 
+class _Driver:
+    """A loaded model whose sessions all run on `provider` (none: no sessions)."""
+
+    def __init__(self, provider=None):
+        self._report = {"asr._encoder": [provider, "CPUExecutionProvider"]} if provider else {}
+
+    def placement(self):
+        return self._report
+
+
+def _use(monkeypatch, build):
+    """Build every kind of model by build(driver name, files, providers, options)."""
+    monkeypatch.setattr(m, "DRIVERS", {name: functools.partial(build, name) for name in m.DRIVERS})
+
+
 def _stub_loader(monkeypatch, tmp_path, cache_size, calls=None):
     monkeypatch.setattr(m, "MODEL_CACHE_SIZE", cache_size)
     monkeypatch.setattr(m, "_MODELS", OrderedDict())
     monkeypatch.setattr(m, "_RUNTIMES", {})
     monkeypatch.setattr(m, "_LOADING", {})
     monkeypatch.setattr(m, "resolve_providers", lambda: ["CPUExecutionProvider"])
-    monkeypatch.setattr(m, "_validate_gpu_binding", lambda *a, **k: None)
+    monkeypatch.setattr(m, "_check_gpu_binding", lambda *a, **k: None)
     monkeypatch.setattr(m, "build_sess_options", lambda *a, **k: None)
 
     def download(repo, path, revision):
@@ -32,35 +48,35 @@ def _stub_loader(monkeypatch, tmp_path, cache_size, calls=None):
         blob.write_text(f"{repo}@{revision[:7]}/{path}")
         return str(blob)
 
-    def build(onnx_asr_type, files, _providers, _sess_options):
+    def build(driver, files, _providers, _sess_options):
         if calls is not None:
-            calls.append((onnx_asr_type, {name: path.read_text() for name, path in files.items()}))
-        return object()
+            calls.append((driver, {name: path.read_text() for name, path in files.items()}))
+        return _Driver()
 
     monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(hf_hub_download=download))
-    monkeypatch.setattr(m, "_build_asr", build)
+    _use(monkeypatch, build)
 
 
 def test_cache_evicts_least_recent_when_capped(monkeypatch, tmp_path):
     _stub_loader(monkeypatch, tmp_path, cache_size=2)
-    a = m.load_model("whisper-tiny:fp32", with_timestamps=False)
-    m.load_model("whisper-base:fp32", with_timestamps=False)
-    assert m.load_model("whisper-tiny:fp32", with_timestamps=False) is a  # hit keeps it warm
-    m.load_model("whisper-small:fp32", with_timestamps=False)  # evicts base (least-recent)
+    a = m.load_model("whisper-tiny:fp32")
+    m.load_model("whisper-base:fp32")
+    assert m.load_model("whisper-tiny:fp32") is a  # hit keeps it warm
+    m.load_model("whisper-small:fp32")  # evicts base (least-recent)
     assert m.loaded_models() == ["whisper-small:fp32", "whisper-tiny:fp32"]
 
 
 def test_cache_unbounded_by_default(monkeypatch, tmp_path):
     _stub_loader(monkeypatch, tmp_path, cache_size=0)
     for name in ("whisper-tiny", "whisper-base", "whisper-small"):
-        m.load_model(f"{name}:fp32", with_timestamps=False)
+        m.load_model(f"{name}:fp32")
     assert len(m.loaded_models()) == 3
 
 
-def test_loads_exactly_the_listed_files_under_onnx_asr_names(monkeypatch, tmp_path):
+def test_loads_exactly_the_listed_files_under_the_drivers_names(monkeypatch, tmp_path):
     calls = []
     _stub_loader(monkeypatch, tmp_path, cache_size=0, calls=calls)
-    m.load_model("whisper-medium.en:int8", with_timestamps=False)
+    m.load_model("whisper-medium.en:int8")
     repo = "Xenova/whisper-medium.en@4fbcf6e"  # the pinned revision is what's fetched
     assert calls == [
         (
@@ -135,27 +151,17 @@ def test_loads_subgraph_weights_from_the_hf_cache_without_links(monkeypatch, tmp
     out = session.run(None, {"x": np.ones((1, 4), np.float32), "c": np.array(True)})[0]
     assert out.tolist() == [[4.0, 4.0, 4.0, 4.0]]
 
-class _Session:
-    def __init__(self, provider):
-        self.provider = provider
-
-    def get_providers(self):
-        return [self.provider, "CPUExecutionProvider"]
-
-
 def test_runtime_reports_a_cpu_fallback_when_cuda_was_asked_for(monkeypatch, tmp_path):
     _stub_loader(monkeypatch, tmp_path, cache_size=0)
     cuda = ("CUDAExecutionProvider", {})
     monkeypatch.setattr(m, "resolve_providers", lambda: [cuda, "CPUExecutionProvider"])
-    monkeypatch.setattr(
-        m, "_build_asr", lambda *a, **k: types.SimpleNamespace(_encoder=_Session("CPUExecutionProvider"))
-    )
-    m.load_model("whisper-tiny:fp32", with_timestamps=False)
+    _use(monkeypatch, lambda *_a: _Driver("CPUExecutionProvider"))
+    m.load_model("whisper-tiny:fp32")
     assert m.runtime_status() == {
         "whisper-tiny:fp32": {
             "kind": "model",
             "backend": "cpu",
-            "sessions": {"model._encoder": ["CPUExecutionProvider", "CPUExecutionProvider"]},
+            "sessions": {"asr._encoder": ["CPUExecutionProvider", "CPUExecutionProvider"]},
             "fallback_reason": "ONNX Runtime selected CPU instead of CUDA",
         }
     }
@@ -164,11 +170,9 @@ def test_runtime_reports_a_cpu_fallback_when_cuda_was_asked_for(monkeypatch, tmp
 def test_runtime_reports_cuda_and_forgets_evicted_models(monkeypatch, tmp_path):
     _stub_loader(monkeypatch, tmp_path, cache_size=1)
     monkeypatch.setattr(m, "resolve_providers", lambda: [("CUDAExecutionProvider", {})])
-    monkeypatch.setattr(
-        m, "_build_asr", lambda *a, **k: types.SimpleNamespace(_encoder=_Session("CUDAExecutionProvider"))
-    )
-    m.load_model("whisper-tiny:fp32", with_timestamps=False)
-    m.load_model("whisper-base:fp32", with_timestamps=False)  # evicts tiny
+    _use(monkeypatch, lambda *_a: _Driver("CUDAExecutionProvider"))
+    m.load_model("whisper-tiny:fp32")
+    m.load_model("whisper-base:fp32")  # evicts tiny
     status = m.runtime_status()
     assert list(status) == ["whisper-base:fp32"]
     assert status["whisper-base:fp32"]["backend"] == "cuda"
@@ -179,10 +183,10 @@ def test_models_unused_for_the_idle_timeout_are_evicted(monkeypatch, tmp_path):
     _stub_loader(monkeypatch, tmp_path, cache_size=0)
     now = [1000.0]
     monkeypatch.setattr(m.time, "monotonic", lambda: now[0])
-    tiny = m.load_model("whisper-tiny:fp32", with_timestamps=False)
-    m.load_model("whisper-base:fp32", with_timestamps=False)
+    tiny = m.load_model("whisper-tiny:fp32")
+    m.load_model("whisper-base:fp32")
     now[0] += 50
-    assert m.load_model("whisper-tiny:fp32", with_timestamps=False) is tiny  # a hit is a use
+    assert m.load_model("whisper-tiny:fp32") is tiny  # a hit is a use
     now[0] += 60
     assert m.evict_idle(100) == ["whisper-base:fp32"]
     assert m.loaded_models() == ["whisper-tiny:fp32"]
@@ -190,23 +194,20 @@ def test_models_unused_for_the_idle_timeout_are_evicted(monkeypatch, tmp_path):
     now[0] += 50
     assert m.evict_idle(100) == ["whisper-tiny:fp32"]
     assert m.loaded_models() == [] and m.runtime_status() == {}
-    assert m.load_model("whisper-tiny:fp32", with_timestamps=False) is not tiny  # loaded again on use
+    assert m.load_model("whisper-tiny:fp32") is not tiny  # loaded again on use
 
 
 def test_idle_models_are_torn_down_outside_the_model_lock(monkeypatch, tmp_path):
     _stub_loader(monkeypatch, tmp_path, cache_size=0)
     held = []
 
-    class Model:
-        pass
-
-    def load(*_a, **_k):
-        made = Model()
+    def load(*_a):
+        made = _Driver()
         weakref.finalize(made, lambda: held.append(m._MODEL_LOCK._is_owned()))
         return made
 
-    monkeypatch.setattr(m, "_build_asr", load)
-    m.load_model("whisper-tiny:fp32", with_timestamps=False)
+    _use(monkeypatch, load)
+    m.load_model("whisper-tiny:fp32")
     assert m.evict_idle(0) == ["whisper-tiny:fp32"]
     assert held == [False]  # gone, and not while every get_model() waited on it
 
@@ -216,30 +217,30 @@ def _held_build(monkeypatch, key):
     (started, release, builds), builds counting every model built."""
     started, release, builds = threading.Event(), threading.Event(), []
     repo = config.MODEL_CONFIGS[key.partition(":")[0]]["quantizations"][key.partition(":")[2]]["repo"]
-    build = m._build_asr
+    drivers = m.DRIVERS
 
-    def held(onnx_asr_type, files, providers, sess_options):
-        builds.append(onnx_asr_type)
+    def held(driver, files, providers, sess_options):
+        builds.append(driver)
         if any(repo in path.read_text() for path in files.values()):
             started.set()
             assert release.wait(5)
-        return build(onnx_asr_type, files, providers, sess_options)
+        return drivers[driver](files, providers, sess_options)
 
-    monkeypatch.setattr(m, "_build_asr", held)
+    _use(monkeypatch, held)
     return started, release, builds
 
 
 def test_a_first_load_does_not_hold_up_loaded_models_or_health(monkeypatch, tmp_path):
     _stub_loader(monkeypatch, tmp_path, cache_size=0)
-    tiny = m.load_model("whisper-tiny:fp32", with_timestamps=False)
+    tiny = m.load_model("whisper-tiny:fp32")
     started, release, _builds = _held_build(monkeypatch, "whisper-base:fp32")
     request = types.SimpleNamespace(app=types.SimpleNamespace(state=types.SimpleNamespace(ready=True)))
     with ThreadPoolExecutor(2) as pool:
         try:
-            first = pool.submit(m.load_model, "whisper-base:fp32", with_timestamps=False)
+            first = pool.submit(m.load_model, "whisper-base:fp32")
             assert started.wait(5)
             # While base is still loading:
-            hit = pool.submit(m.load_model, "whisper-tiny:fp32", with_timestamps=False)
+            hit = pool.submit(m.load_model, "whisper-tiny:fp32")
             assert hit.result(timeout=2) is tiny
             health = pool.submit(routes.health, request).result(timeout=2)
             assert health["loaded"] == ["whisper-tiny:fp32"] and list(health["runtime"]) == ["whisper-tiny:fp32"]
@@ -251,30 +252,30 @@ def test_a_first_load_does_not_hold_up_loaded_models_or_health(monkeypatch, tmp_
 
 def test_a_failed_load_does_not_hold_up_loaded_models_and_is_retried(monkeypatch, tmp_path):
     _stub_loader(monkeypatch, tmp_path, cache_size=0)
-    tiny = m.load_model("whisper-tiny:fp32", with_timestamps=False)
+    tiny = m.load_model("whisper-tiny:fp32")
     started, release, builds = _held_build(monkeypatch, "whisper-base:fp32")
-    held = m._build_asr
+    held = m.DRIVERS
     fail = [True]
 
-    def failing(*args):
-        model = held(*args)
+    def failing(driver, *args):
+        model = held[driver](*args)
         if fail[0]:
             raise OSError("no network")
         return model
 
-    monkeypatch.setattr(m, "_build_asr", failing)
+    _use(monkeypatch, failing)
     with ThreadPoolExecutor(2) as pool:
         try:
-            first = pool.submit(m.load_model, "whisper-base:fp32", with_timestamps=False)
+            first = pool.submit(m.load_model, "whisper-base:fp32")
             assert started.wait(5)
-            assert pool.submit(m.load_model, "whisper-tiny:fp32", with_timestamps=False).result(timeout=2) is tiny
+            assert pool.submit(m.load_model, "whisper-tiny:fp32").result(timeout=2) is tiny
         finally:
             release.set()
         with pytest.raises(m.ModelLoadError, match="no network"):
             first.result(timeout=5)
     assert m.loaded_models() == ["whisper-tiny:fp32"]
     fail[0] = False
-    m.load_model("whisper-base:fp32", with_timestamps=False)  # nothing cached: tried again
+    m.load_model("whisper-base:fp32")  # nothing cached: tried again
     assert m.loaded_models() == ["whisper-base:fp32", "whisper-tiny:fp32"]
     assert builds == ["whisper", "whisper"]
 
@@ -297,10 +298,10 @@ def test_concurrent_first_loads_of_a_model_build_it_once(monkeypatch, tmp_path):
         def __exit__(self, *exc):
             return self._lock.__exit__(*exc)
 
-    monkeypatch.setitem(m._LOADING, ("whisper-base:fp32", False), Reached())
+    monkeypatch.setitem(m._LOADING, "whisper-base:fp32", Reached())
     with ThreadPoolExecutor(2) as pool:
         try:
-            loads = [pool.submit(m.load_model, "whisper-base:fp32", with_timestamps=False) for _ in range(2)]
+            loads = [pool.submit(m.load_model, "whisper-base:fp32") for _ in range(2)]
             # Both reach it before the first build ends: the second waits for it.
             assert reached.acquire(timeout=5) and reached.acquire(timeout=5)
         finally:
@@ -310,16 +311,16 @@ def test_concurrent_first_loads_of_a_model_build_it_once(monkeypatch, tmp_path):
     assert builds == ["whisper"]
 
 
-class _Recognizer:
-    def recognize(self, wav):
-        return [len(w) for w in wav] if isinstance(wav, list) else len(wav)
+class _Lengths(_Driver):
+    def transcribe(self, clips):
+        return [len(clip.samples) for clip in clips]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("worker_type", [batchworker.InferencePool, batchworker.BatchWorker])
 async def test_requests_waiting_on_a_first_load_do_not_hold_up_loaded_models(monkeypatch, tmp_path, worker_type):
     _stub_loader(monkeypatch, tmp_path, cache_size=0)
-    monkeypatch.setattr(m, "_build_asr", lambda *a, **k: _Recognizer())
+    _use(monkeypatch, lambda *_a: _Lengths())
     m.load_model("whisper-tiny:fp32")
     started, release, _builds = _held_build(monkeypatch, "whisper-base:fp32")
     loop = asyncio.get_running_loop()

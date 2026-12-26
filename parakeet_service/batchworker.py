@@ -16,6 +16,7 @@ from .config import (
     TARGET_SR,
     logger,
 )
+from .driver import Clip
 
 import numpy as np
 
@@ -45,13 +46,13 @@ def _no_cache(_model_name: str) -> None:
 
 
 def _infer_one(get_model_fn: Callable[[str], Any], model_name: str, wav: np.ndarray):
-    return get_model_fn(model_name).recognize(wav)
+    return get_model_fn(model_name).transcribe([Clip(wav)])[0]
 
 
 def _infer_named_batch(
     get_model_fn: Callable[[str], Any], model_name: str, wavs: List[np.ndarray]
 ) -> List[Any]:
-    return _infer_batch(get_model_fn(model_name), wavs)
+    return get_model_fn(model_name).transcribe([Clip(wav) for wav in wavs])
 
 
 class InferencePool:
@@ -240,23 +241,6 @@ class BatchWorker:
                 if not carry.future.done():
                     carry.future.set_exception(RuntimeError("batch worker stopped"))
                 self._queue.task_done()
-
-
-def _infer_batch(model, wavs: List[np.ndarray]) -> List[Any]:
-    # A model that can't be given padded clips (model._mixes_lengths) takes a
-    # batch only of equal lengths.
-    mixed = len({wav.size for wav in wavs}) > 1
-    if len(wavs) == 1 or (mixed and not getattr(model, "mixes_lengths", True)):
-        return [model.recognize(wav) for wav in wavs]
-    result = model.recognize(wavs)
-    if isinstance(result, list):
-        return result
-    if isinstance(result, tuple):
-        return list(result)
-    try:
-        return list(result)
-    except TypeError as exc:
-        raise RuntimeError("model returned a non-iterable batched result") from exc
 
 
 def build_worker(get_model_fn, cached_fn=_no_cache):

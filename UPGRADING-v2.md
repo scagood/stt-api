@@ -98,7 +98,8 @@ so switch those when the server upgrades.
   retry tries the load again.
 - **`GET /v1/models`** lists each model once (`parakeet-v3`, `parakeet-v2`,
   `whisper-*`). Each card has a new `quantizations` list and no longer has
-  `aliases`. `owned_by` is now the model's author (`nvidia`, `openai`).
+  `aliases`. `owned_by` is now the model's author (`nvidia`, `openai`), and
+  `word_times` says whether it times words without an `aligner`.
 - **`GET /health`** no longer has `default_model`, because there is no default.
   `models` lists the new names, and a new `aligners` lists the aligners the
   same way. `loaded` and `runtime` use `name:quantization` keys such as

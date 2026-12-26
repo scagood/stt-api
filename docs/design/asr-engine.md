@@ -17,7 +17,7 @@ interface for other models. New models wait for it. Overall size: Chonkadonk (L)
 
 | # | Pull request | Size | Output check |
 |---|---|---|---|
-| 1 | `providers.py`: one place that decides where a session runs (open as #137) | Itsy (XS) | Code only moves; existing tests |
+| 1 | `providers.py`: one place that decides where a session runs (done, #137) | Itsy (XS) | Code only moves; existing tests |
 | 2 | Our own model interface, with onnx-asr behind it | Plucky Sprat (S) | Identical responses, Parakeet and Whisper |
 | 3 | Our own Parakeet driver | Middling Chonk (M) | Identical tokens, times and log-probabilities |
 | 4 | Our own Whisper driver | Middling Chonk (M) | Identical token ids and text |
@@ -79,7 +79,8 @@ isn't on PyPI yet.
 ## The interface
 
 A driver takes audio and returns a result. Nothing outside it knows which
-runtime it uses. The names below are a sketch.
+runtime it uses. The interface is
+[`driver.py`](../../parakeet_service/driver.py), and this is its shape:
 
 ```python
 class Driver(Protocol):
@@ -92,7 +93,6 @@ class Driver(Protocol):
     def placement(self) -> dict[str, list[str]]: ...   # each session's providers
 
 
-@dataclass
 class Clip:                         # a batch can mix requests, so these go per clip
     samples: Audio
     language: str | None = None
@@ -104,35 +104,31 @@ class Stream(Protocol):
     def finish(self) -> Partial: ...
 
 
-@dataclass
-class Result:                       # the shape routes.py already reads
+class Result:                       # the shape routes.py already read
     text: str
     tokens: list[str] | None        # None when the model gives no times
     timestamps: list[float] | None
     logprobs: list[float] | None
 
 
-@dataclass
 class Partial:
     settled: str                    # the turn so far that won't change again
     tentative: str                  # the rest of it, which may
 
 
-@dataclass
 class Traits:                       # stated by the driver, not guessed from a name
-    token_times: bool
+    token_times: bool               # also decides whether context past a cut can be used
     step_samples: int | None        # encoder step; None when there isn't one
-    window_sec: float | None        # the most audio one call can hear
-    context_past_cut: bool
-    batching: Literal["any", "equal_lengths", "one"]
-    may_pad: bool                   # see "Padding and batches"
-    takes_prefix: bool              # can carry on from text it already gave
     streams: bool                   # built for streaming; the API reports it
 ```
 
-`Audio` is 16 kHz mono float32. `may_pad` and `batching` belong to the model file as
-much as to the kind, so the catalogue can set them.
+`Audio` is 16 kHz mono float32. A trait is added when something first asks for it.
+Likely next: the most audio one call can hear, and whether a model can carry on from
+a prefix.
 
+- **`transcribe()` takes clips of any lengths.** Whether a file can hear them padded
+  together is the driver's business, not the caller's. The Parakeet driver tries its
+  encoder the first time it matters (see "Padding and batches").
 - **`transcribe()` is called from several threads at once** on one driver, by
   `InferencePool`. A driver keeps nothing between calls, except inside a stream.
 - **`placement()` replaces reading onnx-asr's attributes.** With
@@ -141,14 +137,15 @@ much as to the kind, so the catalogue can set them.
 - **Main never tells Whisper the language.** Step 2 must not start to, or the output
   changes. It can come later as its own change.
 
-Today the code asks `family == "parakeet"` instead. Each of these becomes a question
+The code used to ask `family == "parakeet"` instead. Each of these is now a question
 to the driver or the catalogue:
 
 - in `routes.py`: chunk context, the encoder step, redoing skipped speech, the check
   for made-up endings, and whether word times are offered
 - in `model.py`: whether to ask for token times
-- `owned_by` in the model list, which is "nvidia" for anything that isn't Whisper.
-  `transcribe.html` reads it to tell which models have no word times
+- `owned_by` in the model list, which was "nvidia" for anything that isn't Whisper,
+  is a catalogue key. The transcribe page read it to tell which models have no word
+  times. It now reads `word_times`, which the model list gains.
 
 Without this, a Qwen or Cohere entry would be taken for a Parakeet.
 
@@ -208,8 +205,8 @@ likely to be needed.
   lengths. It has the same `run()` and `get_providers()` as a session, so a
   driver can't tell the difference.
 
-**Catalogue.** `onnx_asr_type` in `models.yaml` becomes `driver`. The key arrived
-after v1.5.0, so renaming it before 2.0.0 is released breaks no released
+**Catalogue.** `driver` in `models.yaml` replaces `onnx_asr_type` and `family`. Both
+arrived after v1.5.0, so changing them before 2.0.0 is released breaks no released
 configuration. After 2.0.0 it would be a breaking change.
 
 ## Runtimes on the R9700
@@ -297,7 +294,7 @@ get. sherpa-onnx has had to fix invented text on silent audio for
 ### 1. `providers.py`
 
 Moves the CUDA preload, session options and provider choice out of `model.py`,
-with no AMD code. It is open as #137, together with the AMD design, so the AMD
+with no AMD code. It was #137, together with the AMD design, so the AMD
 branch and this work don't wait for each other.
 
 ### 2. The interface
@@ -509,9 +506,9 @@ clips of equal length.
 - **istupakov's export has the mask.** 29 clips padded to 15 or 30 s gave identical
   tokens and times (#137), so AMD uses it for fp32 and fp16.
 
-All of it was measured on the CPU. The interface therefore carries both facts for
-each file, how it batches and whether it can be padded, and a driver refuses what
-the file can't do. The same question goes on the checklist for every new export.
+All of it was measured on the CPU. So a driver asks its encoder
+before it pads clips together, and runs them one at a time when the encoder can't tell
+padding from speech. The same question goes on the checklist for every new export.
 
 ## Risks
 

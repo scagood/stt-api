@@ -28,6 +28,7 @@ class ModelCard(_Schema):
     owned_by: str = Field(description="The model's author.")
     language: List[str] = Field(description="ISO 639-1 codes it transcribes.")
     quantizations: List[str] = Field(description="Precisions it comes in; `fp32` is the default.")
+    word_times: bool = Field(description="Whether it times words by itself. If not, words need an `aligner`.")
     task: Literal["automatic-speech-recognition"]
 
 

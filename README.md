@@ -133,8 +133,10 @@ loaded (a failed download, missing from the cache under
 `GET /v1/models` lists every model; `GET /v1/models/parakeet-v3` returns one:
 
 ```json
-{"id":"parakeet-v3","object":"model","created":1785888000,"owned_by":"nvidia","language":["bg","hr","cs","da","nl","en","et","fi","fr","de","el","hu","it","lv","lt","mt","pl","pt","ro","ru","sk","sl","es","sv","uk"],"quantizations":["fp32","fp16","int8"],"task":"automatic-speech-recognition"}
+{"id":"parakeet-v3","object":"model","created":1785888000,"owned_by":"nvidia","language":["bg","hr","cs","da","nl","en","et","fi","fr","de","el","hu","it","lv","lt","mt","pl","pt","ro","ru","sk","sl","es","sv","uk"],"quantizations":["fp32","fp16","int8"],"word_times":true,"task":"automatic-speech-recognition"}
 ```
+
+`word_times` is `false` for a model that gives words only with an `aligner`.
 
 ## Response formats
 
@@ -864,14 +866,14 @@ A request over a limit is rejected with 413.
 
 The models and aligners are defined in
 [`parakeet_service/models.yaml`](parakeet_service/models.yaml). Each model has
-its family, languages and chunk lengths, and per precision a Hugging Face repo,
-a pinned commit and the files that differ from the defaults:
+its driver, author, languages and chunk lengths, and per precision a Hugging
+Face repo, a pinned commit and the files that differ from the defaults:
 
 ```yaml
 models:
   parakeet-v2:
-    family: parakeet
-    onnx_asr_type: nemo-conformer-tdt
+    driver: nemo-conformer-tdt    # what runs it; the other is `whisper`
+    owned_by: nvidia
     languages: *english            # from the file's `languages` section
     chunk_target_sec: 25.0
     chunk_max_sec: 30.0

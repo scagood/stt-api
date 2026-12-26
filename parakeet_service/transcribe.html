@@ -360,8 +360,8 @@ audio { display: block; width: 100%; height: 40px; }
   Promise.all(["v1/models", "v1/aligners"].map((url) => fetch(url).then((r) => (r.ok ? r.json() : Promise.reject(r)))))
     .then(([models, aligners]) => {
       $("model").innerHTML = models.data.flatMap((m) => m.quantizations.map((q) => option(`${m.id}:${q}`))).join("");
-      // Whisper models give word times only through an aligner; the catalog says which models are Whisper.
-      wordlessModels = new Set(models.data.filter((m) => m.owned_by === "openai").flatMap((m) => m.quantizations.map((q) => `${m.id}:${q}`)));
+      // Some models (Whisper) give word times only through an aligner.
+      wordlessModels = new Set(models.data.filter((m) => !m.word_times).flatMap((m) => m.quantizations.map((q) => `${m.id}:${q}`)));
       $("aligner").innerHTML += aligners.data.flatMap((a) => a.quantizations.map((q) =>
         option(`${a.id}:${q}`, q === a.default_quantization ? `${a.id}:${q} (default)` : undefined))).join("");
       const languages = [...new Set([...models.data, ...aligners.data].flatMap((x) => x.language))].sort();
@@ -384,7 +384,7 @@ audio { display: block; width: 100%; height: 40px; }
       $("status").className = "status";
       const wordless = wordlessModels.has($("model").value) && !$("aligner").value;
       $("status").textContent = recorder ? "Stop recording to send it." : !file ? "Pick an audio file." : blocked ? "Pick a smaller file."
-        : wordless ? "Whisper models give word times only with an aligner." : "";
+        : wordless ? "This model gives word times only with an aligner." : "";
     }
   }
   function errorText(status, body) {

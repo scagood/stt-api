@@ -4,11 +4,12 @@ import copy
 
 import pytest
 
-from parakeet_service.config import load_catalog, validate_aligners, validate_catalog
+from parakeet_service.config import DRIVER_DEFAULT_FILES, load_catalog, validate_aligners, validate_catalog
+from parakeet_service.model import DRIVERS
 
 _ENTRY = {
-    "family": "parakeet",
-    "onnx_asr_type": "nemo-conformer-tdt",
+    "driver": "nemo-conformer-tdt",
+    "owned_by": "me",
     "languages": ["en"],
     "chunk_target_sec": 25.0,
     "chunk_max_sec": 30.0,
@@ -35,7 +36,7 @@ def test_a_replacement_file_loads_with_anchors_and_quoted_codes(tmp_path):
     path.write_text(
         'languages:\n  nordic: &nordic ["da", "no", "sv"]\n'
         "models:\n  my-model:\n"
-        "    family: parakeet\n    onnx_asr_type: nemo-conformer-tdt\n    languages: *nordic\n"
+        "    driver: nemo-conformer-tdt\n    owned_by: me\n    languages: *nordic\n"
         "    chunk_target_sec: 25\n    chunk_max_sec: 30\n"
         '    quantizations:\n      fp32:\n        repo: me/model\n        revision: "' + "a" * 40 + '"\n'
         '      fp16:\n        repo: me/model\n        revision: "' + "a" * 40 + '"\n'
@@ -82,8 +83,11 @@ def _broken(change):
         (lambda e, v: e["quantizations"]["int8"].update(files=dict(v["files"])), "same files as my-model:fp32"),
         (lambda e, v: v.update(files=["encoder-model.onnx"]), "files must map"),
         (lambda e, v: v["files"].update({"notes.txt": "notes.txt"}), "neither"),
-        (lambda e, v: e.update(onnx_asr_type="whisper-ort"), "onnx_asr_type"),
-        (lambda e, v: e.update(family=["parakeet"]), "family"),
+        (lambda e, v: e.update(driver="whisper-ort"), "driver"),
+        (lambda e, v: e.update(driver=["whisper"]), "driver"),
+        # As main named it before 2.0.0.
+        (lambda e, v: e.update(onnx_asr_type=e.pop("driver")), "missing ['driver']"),
+        (lambda e, v: e.update(owned_by=None), "owned_by"),
         (lambda e, v: e.update(languages=["da", False]), "languages"),  # a bare `no`
         (lambda e, v: e.update(chunk_target_sec=40.0), "chunk_target_sec"),
         (lambda e, v: e.pop("languages"), "missing ['languages']"),
@@ -92,6 +96,10 @@ def _broken(change):
 def test_a_broken_catalog_names_the_problem(change, complaint):
     with pytest.raises(ValueError, match=complaint.replace("[", r"\[").replace("]", r"\]")):
         validate_catalog(_broken(change))
+
+
+def test_a_catalog_may_name_every_driver_and_no_other():
+    assert set(DRIVER_DEFAULT_FILES) == set(DRIVERS)
 
 
 def test_model_names_must_be_lowercase():
