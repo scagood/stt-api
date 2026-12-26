@@ -23,7 +23,7 @@ One WebSocket for every model, at the address files already use:
 
 The method tells them apart, so live needs no path of its own. This follows
 scagood's choice for tts-api, whose live endpoint is `GET /v1/audio/speech`. A plain
-`GET` that doesn't ask for a WebSocket gets 426 Upgrade Required. OpenAPI can't
+`GET` that doesn't ask for a WebSocket gets 426 and `{"detail": "..."}`. OpenAPI can't
 describe a WebSocket, so `/docs` will show the `GET` with a link to its messages.
 
 The first message names the model, in the same form as a file request:
@@ -74,7 +74,12 @@ at 16 kHz, in pieces of any size (20 to 100 ms is sensible).
 | `text.update` | The turn's whole text so far, in two parts. Show `settled` followed by `tentative` |
 | `speech.end` | They stopped. The final text is on its way |
 | `turn.done` | The final text of the turn. This is what a client hands to a language model |
+| `input.flushed` | Answers `input.flush`: everything sent before it has had its `turn.done`. Sent even if nobody was talking, so a client never waits for nothing |
 | `error` | `{"type":"error","code":...,"message":...}`. A bad message doesn't close the connection. A failed `session.config` does |
+
+Error codes are shared with tts-api: `bad_message`, `not_configured` (audio before
+`session.config`), `unknown_model`, `unsupported` (such as a language the model doesn't
+have), `busy` and `internal`.
 
 ### The rules a client can rely on
 
@@ -224,8 +229,8 @@ batching (measured on a CPU).
   interrupted. When live sessions are open, file batches are kept to one chunk. On the
   CPU, one worker is reserved for live.
 - **There is a limit on live sessions.** Past it, `session.config` gets
-  `{"type":"error","code":"busy"}` at once, rather than making everyone slow. The
-  number needs the R9700.
+  `{"type":"error","code":"busy"}` at once and the socket closes with code 1013, rather
+  than making everyone slow. The number needs the R9700.
 
 This covers work inside stt-api only. tts-api and other programs will use the same card,
 and nothing yet decides between them. Whatever does should put live work first.
