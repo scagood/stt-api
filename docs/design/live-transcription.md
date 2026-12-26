@@ -44,14 +44,15 @@ server ← {"type":"turn.done","turn":1,"start_ms":640,"end_ms":2980,
 ```
 
 JSON messages are text frames. Audio is binary: raw 16-bit little-endian mono PCM
-at 16 kHz, in pieces of any size (20 to 100 ms is sensible).
+at 16 kHz, in pieces of any size (20 to 100 ms is sensible). Every `_ms` time counts
+from the first audio byte of the connection.
 
 ### Client to server
 
 | Message | Meaning |
 |---|---|
 | `session.config` | Always first. Its fields are below |
-| binary | Audio |
+| binary | Audio. It may follow `session.config` straight away |
 | `input.flush` | End this turn now. For push to talk, or a client that finds turns itself |
 | `input.done` | No more audio. The server finishes the turn, sends `turn.done` and closes |
 
@@ -60,8 +61,8 @@ at 16 kHz, in pieces of any size (20 to 100 ms is sensible).
 | Field | | Meaning |
 |---|---|---|
 | `model` | required | Any model in `GET /v1/models` |
-| `language` | optional | As for files. Worth sending: see [Nemotron](#nemotron-parked) |
-| `update_ms` | optional | How often you would like new text. The server uses the nearest it can do and says so in `session.ready` |
+| `language` | optional | One the model lists, or it is refused as `unsupported`. `session.ready` repeats it only if the model uses it. Parakeet and today's Whisper don't; [Nemotron](#nemotron-parked) does |
+| `update_ms` | optional | How often you would like new text. The server uses the nearest the model can do and says so in `session.ready` |
 | `turns` | optional | `"auto"` (the default): the server finds where turns end. `"manual"`: only `input.flush` ends one |
 | `silence_ms` | optional | With `"auto"`, the silence that [ends a turn](#where-a-turn-starts-and-ends) |
 
@@ -72,7 +73,7 @@ at 16 kHz, in pieces of any size (20 to 100 ms is sensible).
 | `session.ready` | The settings in force. `streams` says whether the model was built for streaming |
 | `speech.start` | Someone started talking. Sent before there is any text |
 | `text.update` | The turn's whole text so far, in two parts. Show `settled` followed by `tentative` |
-| `speech.end` | They stopped. The final text is on its way |
+| `speech.end` | The turn is over, and its final text is on its way. Not sent for a pause within a turn |
 | `turn.done` | The final text of the turn. This is what a client hands to a language model |
 | `input.flushed` | Answers `input.flush`: everything sent before it has had its `turn.done`. Sent even if nobody was talking, so a client never waits for nothing |
 | `error` | `{"type":"error","code":...,"message":...}`. A bad message doesn't close the connection. A failed `session.config` does |
@@ -83,15 +84,30 @@ have), `busy` and `internal`.
 
 ### The rules a client can rely on
 
-1. **`settled` only grows at its end.** A word in it never changes or disappears
-   while the turn lasts.
+1. **`settled` only grows at its end.** It holds whole words, and nothing in it changes
+   or disappears before `turn.done`.
 2. **`tentative` can change completely** in the next update.
 3. **Each update holds the whole turn**, so a client replaces what it shows. A
    missed or repeated update does no harm.
 4. **`turn.done` has the last word.** Its text can differ from `settled`, because
    most models hear the whole turn once more ([below](#the-final-text)).
-5. **Every `speech.start` gets one `turn.done`**, with empty text if it was only a
-   cough.
+5. **Every turn gets one `turn.done`, in order**, with empty text if it was only a
+   cough. The next turn can start before it arrives, so go by `turn`.
+
+### When things go wrong
+
+| What happens | What the client sees |
+|---|---|
+| The model is still loading, or downloading | Nothing until `session.ready`. Audio sent meanwhile is kept, up to the longest turn, then heard faster than real time |
+| Audio before `session.config` | `not_configured`, and that audio is dropped |
+| One update fails | Nothing. The next update makes up for it |
+| The final text fails | `error` with the `turn`, then `turn.done` with the text so far and `"incomplete":true` |
+| The connection drops | The unfinished turn is lost. There is no resuming: a new connection starts again at turn 1 and 0 ms |
+| No message of any kind for 60 s | The server closes it, so that dead clients don't use up the limit. A silent microphone still sends audio |
+| Someone wants to discard a recording | Send `input.flush` and ignore that `turn.done` |
+
+The socket closes with 1000 after `input.done`, 1008 after a refused `session.config`,
+1013 after `busy`, and 1001 when the server stops or the client has gone quiet.
 
 ### Why not OpenAI's realtime protocol
 
@@ -151,47 +167,68 @@ R9700.** Whisper was timed on three clips only.
 
 The [speech engine](asr-engine.md) (#138) gives every model the same
 `open_stream()`, which takes audio and returns settled and tentative text. The
-endpoint never knows which sort it has.
+endpoint treats every kind alike until the turn ends, when only a rolling model gets
+[a final decode](#the-final-text).
 
 | Kind | How it makes live text | What limits it |
 |---|---|---|
-| **Nemotron streaming** | Takes fixed-size chunks and keeps its own memory of what came before. Everything it says is settled | Hears only 0.08 to 1.12 s ahead |
-| **Parakeet, Bark** | The rolling wrapper. Tokens have times, so audio behind the settled words can be dropped | Every decode repeats work |
+| **Nemotron streaming** | Takes fixed-size chunks and keeps its own memory of what came before. Its text never changes, but can stop inside a word, so the last word stays tentative until the next one starts. `update_ms` picks the chunk size | Hears only 0.08 to 1.12 s ahead |
+| **Parakeet, Bark** | The rolling wrapper | Every decode repeats work |
 | **Qwen3-ASR** | The rolling wrapper, given its own earlier text so that it writes only what follows. Qwen's own package streams this way | The language model is the slow part |
-| **Whisper** | The rolling wrapper. No token times, so audio is dropped only at a pause | Processes 30 s every time, however little was said |
+| **Whisper** | The rolling wrapper | Processes 30 s every time, however little was said, and silently ignores anything past it |
 
 ### The rolling wrapper
 
 For any model that wasn't built for streaming:
 
-1. Keep the audio of the current turn.
-2. Decode it again every `update_ms`. Never queue: if a decode takes longer, the next
-   one starts when it finishes, with all the audio that has arrived.
-3. A word settles once three decodes in a row agree on it and on everything before it.
-   The rest is tentative.
-4. If the model later disagrees with a settled word, the settled word stays. Only
-   `turn.done` corrects it.
-5. When the turn gets long, drop the audio behind settled words, cutting only at a
-   pause. A cut inside speech can make Parakeet lose whole sentences.
+1. Keep the audio of the turn. Decode it again every `update_ms`. Never queue: if a
+   decode takes longer, the next one starts when it finishes, with all the audio that
+   has arrived.
+2. **Line the new text up with the settled words**, by the best match of words. What
+   comes after the last settled word is the tentative text. Where the two disagree, the
+   settled word stays. If they don't line up at all, or the decode comes back empty,
+   this decode is ignored and the client keeps what it has.
+3. **A word settles when three decodes in a row put it next.** Capitals and punctuation
+   don't count when comparing. The newest decode's spelling is the one that settles.
+4. **After about 10 s, start a new window at the next pause.** With no pause, cut at the
+   quietest gap before 25 s, as files are. The old window is decoded once more and all
+   of its text settles, so no model needs word times, and Whisper never reaches 30 s.
+   The turn's audio is still kept for the final text.
 
 Why three, with Parakeet v3 decoding every 0.5 s:
 
-| Settle after | Settled words that proved wrong, reading | In meetings | Median wait to settle |
-|---|---|---|---|
-| 2 decodes agree | 0.6% | 3.8% | 0.7 to 0.8 s |
-| **3 decodes agree** | **0.2%** | **2.5%** | **1.2 to 1.3 s** |
-| 4 decodes agree | 0.2% | 1.9% | 1.7 to 1.8 s |
+| A word settles after | Wrong words, reading | Wrong words, meetings | Exact text differs | Median wait to settle |
+|---|---|---|---|---|
+| 2 decodes | 0.5% | 4.1% | 4.4% and 8.1% | 0.7 to 0.8 s |
+| **3 decodes** | **0.2%** | **2.6%** | **2.0% and 6.3%** | **1.2 to 1.3 s** |
+| 4 decodes | 0.2% | 1.7% | 1.8% and 4.1% | 1.7 to 1.8 s |
 
-"Wrong" means different from the same model's text for the whole clip. Waiting to
-settle doesn't delay what is shown: the word is already there as tentative text.
-Step 5 hasn't been tried.
+"Wrong" compares the settled words with the same model's text for the whole clip,
+ignoring capitals and punctuation; "exact text" counts those too. A later decode
+contradicted a settled word in 9 of 40 reading clips and 12 of 100 meeting clips. Lining
+up handled those without repeating a word. The waits were measured with a simpler rule
+that stopped settling at a contradiction.
+
+Waiting to settle doesn't delay what is shown: the word is already there as tentative
+text. **The 10 s and 25 s are guesses**, and rule 4 hasn't been tried. Parakeet v3 loses
+more speech in short windows than in long ones, which is one more reason for the final
+decode.
 
 ### The final text
 
-For a rolling model, the server decodes the whole turn once more when it ends, and
-sends that as `turn.done`. A turn longer than the model's chunk length is cut as a
-file would be, so nothing is lost that a file request would keep. For a streaming
-model, `turn.done` is its settled text.
+**A rolling model.** When the turn ends, the endpoint sends all of its audio down the
+same path as a file: the same cutting, and the same second look at stretches the model
+skipped. So `turn.done` starts from exactly what a file request would return.
+
+**Then no settled word is lost.** If settled words are missing from that text, with
+nothing in their place, they are put back. This is needed: when each update was treated
+as the end of a turn, the last decode had dropped settled words in 6 of 439 cases in
+reading and 16 of 471 in meetings, before any second look. All 11 of those words in reading
+were really said, and at least 15 of the 26 in meetings. The cost is keeping a few false
+starts.
+
+**A streaming model.** Nothing hears the turn twice. `turn.done` is its settled text plus
+what it was still holding, and speech it skipped stays lost.
 
 The final text always comes from the model the client named. Showing one model live
 and using another for the final text is possible, but would be a new, explicit
@@ -201,21 +238,40 @@ field, never something the server does by itself.
 
 One stream is one turn, so no model has to find the end itself.
 
-- **Start:** Silero, on the CPU, listening all the time. The model also gets about
-  half a second of audio from before the start. That matters: half a second of
-  silence in front, with the level raised, cut Nemotron's missed words from 261 to 133.
+**`"auto"`:** the server decides.
+
+- **Start:** Silero, on the CPU, listening all the time. The model also gets about half
+  a second of audio from before the start.
 - **End:** when a pause begins, a small second model,
   [Smart Turn](https://github.com/pipecat-ai/smart-turn) v3.2 (BSD licence, 9 MB,
   23 languages), judges whether the person has finished. If so, the turn ends at once.
   If not, it ends after `silence_ms`.
-- **Manual:** only `input.flush` ends a turn. `speech.start` is still sent.
+- **Speech that Silero misses is not transcribed.** On 373 AMI headset clips (3,058
+  words), it never opened a turn for 23 words at its usual threshold of 0.5, and 16 at
+  0.3. With the same audio 20 dB quieter that became 259 and 170. So the threshold for
+  opening a turn is 0.3, and these words count in the check below. A client that can't
+  accept it uses `"manual"`.
 
-Silence alone forces a bad choice: a short wait cuts people off while they think, and a
-long one makes every reply late. Smart Turn's own figures for English are 94%
-right, 4% cutting in and 2% waiting for nothing. It is weaker in some languages,
-such as Vietnamese at 79%. One check took 45 ms on one CPU thread here, plus its
-features. I haven't checked its accuracy, or how long `silence_ms` should be. My
-starting guess is 1,200 ms.
+**`"manual"`:** the client decides, and nothing is filtered out.
+
+- A turn is all the audio since the last `input.flush`, and every bit of it reaches the
+  model, whatever Silero heard. It is the same as sending that recording as a file,
+  including that a model may make up a word for silence.
+- `speech.start` is still sent if Silero hears someone, and live updates begin then.
+  `speech.end` is sent once, at the flush. A turn nobody was heard in still gets its
+  `turn.done`.
+
+**The longest turn is 5 minutes** in both. After that the server ends it at the quietest
+gap nearby and starts the next, so no audio is lost and memory stays bounded. The
+number is a guess.
+
+**Why a second model.** Silence alone forces a bad choice: a short wait cuts people off while they think, and a
+long one makes every reply late. Smart Turn's
+[own figures](https://huggingface.co/pipecat-ai/smart-turn-v3/blob/main/benchmarks/smart-turn-v3.2-cpu.md)
+for English are 94% right, 4% cutting in and 2% waiting for nothing. It is weaker in
+some languages, such as Vietnamese at 79%. One check took 45 ms on one CPU thread
+here, plus its features. I haven't checked its accuracy, or how long `silence_ms`
+should be. My starting guess is 1,200 ms.
 
 ## Sharing the machine with files
 
@@ -227,9 +283,10 @@ batching (measured on a CPU).
   chunks.
 - **It can still wait for one run that has already started**, because a run can't be
   interrupted. When live sessions are open, file batches are kept to one chunk. On the
-  CPU, one worker is reserved for live.
+  CPU, live gets a worker of its own on top of the ones for files, which slows files
+  while someone is talking but never stops them.
 - **There is a limit on live sessions.** Past it, `session.config` gets
-  `{"type":"error","code":"busy"}` at once and the socket closes with code 1013, rather
+  `{"type":"error","code":"busy","message":...}` at once and the socket closes, rather
   than making everyone slow. The number needs the R9700.
 
 This covers work inside stt-api only. tts-api and other programs will use the same card,
@@ -237,8 +294,9 @@ and nothing yet decides between them. Whatever does should put live work first.
 
 ## What the R9700 changes
 
-MIGraphX, AMD's compiler, compiles a program for each input shape. One person
-[reported 13 to 150 s each](https://github.com/ROCm/AMDMIGraphX/issues/4618). Live audio
+MIGraphX, AMD's compiler, compiles a program for each input shape. That can be slow: one
+person [reported 13 to 150 s each](https://github.com/ROCm/AMDMIGraphX/issues/4618) for a
+text to speech model on an older card. Live audio
 is a different length every time, so each kind needs fixed shapes:
 
 | | Shapes to compile |
@@ -266,8 +324,10 @@ this isn't essential, so it stops here. What was found on the 100 AMI clips:
 
 - **Left to detect the language, it wrote one English clip in Hindi script.** So
   `language` is worth sending.
-- **It needs a run-up.** The start of a turn is where most of the gain came from. The
-  endpoint gives every model that run-up.
+- **It needs a run-up.** Silence in front was where most of the gain came from. With
+  `"auto"` every model gets half a second of real audio there, which hasn't been measured.
+  With push to talk the microphone may only just have opened, so this model's driver
+  should add the silence itself.
 
 If it is picked up again, check next: fp32 instead of int8, 1,120 ms chunks, real audio
 in front instead of silence, and NVIDIA's own code on the same clips, in case the
@@ -288,8 +348,12 @@ After the first steps of the engine plan, each as its own pull request:
 
 Bark, Qwen3-ASR and every later model work live as soon as they have a driver.
 
-Each step is checked on real audio, played in at the speed of speech. The bar is that
-`turn.done` never misses more words than the same audio sent as a file.
+Each step is checked on real audio, played in at the speed of speech. The bar:
+
+- **`"manual"`, rolling models:** `turn.done` never misses more words than the same audio
+  sent as a file.
+- **`"auto"`:** the same, counting the words Silero and the end of turn lost separately.
+- **Streaming models:** no more words lost than the model's own code loses on that audio.
 
 ## Open questions for scagood
 
