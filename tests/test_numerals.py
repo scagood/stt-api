@@ -1,10 +1,14 @@
 """A chapter's number Parakeet writes wrong in Roman numerals (#115), and that only the number changes."""
 from __future__ import annotations
 
+import io
+import json
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from fastapi import UploadFile
 
 from parakeet_service import routes
 from parakeet_service.config import TARGET_SR
@@ -143,6 +147,64 @@ async def test_each_numeral_is_heard_where_it_is_in_its_own_piece_and_file():
     assert [audio[0] / TARGET_SR for audio in worker.audio] == pytest.approx([39.6, 39.6, 21.6, 21.6])
     times = results[2].timestamps
     assert times == sorted(times)
+
+
+class _ByLength:
+    """Hears a short piece as SAID and a longer one as WRONG."""
+
+    async def submit_many(self, pieces, _model_key):
+        return [_decode(SAID if piece.size <= max(routes._NUMERAL_SEC) * TARGET_SR else WRONG) for piece in pieces]
+
+
+@pytest.fixture
+def request_115(monkeypatch):
+    """A request to a server whose every upload is 54 s heard as WRONG."""
+    monkeypatch.setattr(routes, "_prepare_audio", lambda *_args: _file(54))
+    monkeypatch.setattr(routes, "_redo_stalled", _as_heard)
+    with ThreadPoolExecutor(2) as audio, ThreadPoolExecutor(1) as align:
+        state = SimpleNamespace(worker=_ByLength(), ready=True, audio_pool=audio, align_pool=align)
+        yield SimpleNamespace(app=SimpleNamespace(state=state))
+
+
+async def _as_heard(_request, _files, results, _model_key):
+    return results  # the clips hold no speech for its VAD
+
+
+@pytest.mark.asyncio
+async def test_issue_115_a_transcription_has_the_number_that_was_said(request_115):
+    response = await routes.transcribe(
+        request=request_115,
+        file=UploadFile(io.BytesIO(b"clip"), filename="a.wav"),
+        model="parakeet-v3",
+        quantization="int8",
+        response_format="verbose_json",
+        timestamp_granularities=["word"],
+        timestamp_granularities_plain=None,
+        language=None,
+        prompt=None,
+        temperature=None,
+        spoken_numbers=None,
+        aligner_name=None,
+        retime_words=None,
+        vad_filter=None,
+    )
+    body = json.loads(response.body)
+    assert body["text"] == "CHAPTER twenty six. Lysander."
+    assert [word["word"] for word in body["words"]] == body["text"].split()
+
+
+@pytest.mark.asyncio
+async def test_issue_115_a_batch_has_the_number_that_was_said(request_115):
+    body = await routes.transcribe_batch(
+        request=request_115,
+        files=[UploadFile(io.BytesIO(b"clip"), filename=f"{i}.wav") for i in range(2)],
+        model="parakeet-v3",
+        quantization="int8",
+        spoken_numbers=None,
+        aligner_name=None,
+        vad_filter=None,
+    )
+    assert [item["text"] for item in body["results"]] == ["CHAPTER twenty six. Lysander."] * 2
 
 
 @pytest.mark.parametrize(
