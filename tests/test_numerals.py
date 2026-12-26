@@ -1,0 +1,169 @@
+"""A chapter's number Parakeet writes wrong in Roman numerals (#115), and that only the number changes."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from parakeet_service import routes
+from parakeet_service.config import TARGET_SR
+
+# The heading as a piece that starts at it hears it (token, start in s).
+WRONG = [("\u2581CHAPTER", 0.0), ("\u2581", 0.72), ("X", 0.72), ("X", 0.8), (".", 0.96), ("\u2581Ly", 1.84), ("sander", 2.0), (".", 2.4)]
+SAID = [("\u2581Chapter", 0.08), ("\u2581twenty", 0.72), ("\u2581six", 1.04), (".", 1.2), ("\u2581Lysander", 1.84)]
+
+
+def _decode(tokens):
+    return SimpleNamespace(
+        text=routes._decoded([token for token, _at in tokens]),
+        tokens=[token for token, _at in tokens],
+        timestamps=[at for _token, at in tokens],
+    )
+
+
+def _numbered(numeral):
+    """WRONG, with its number as the tokens of `numeral`."""
+    return WRONG[:2] + [(letter, 0.72 + 0.04 * i) for i, letter in enumerate(numeral)] + WRONG[4:]
+
+
+def _file(*seconds):
+    """A file of pieces this long, with no context."""
+    ranges, start = [], 0
+    for length in seconds:
+        ranges.append((start, start + int(length * TARGET_SR)))
+        start = ranges[-1][1]
+    wav = np.arange(start, dtype=np.float32)
+    return routes._PreparedAudio(
+        waveform=wav, ranges=ranges, windows=list(ranges), speech=None,
+        pieces=[wav[a:b] for a, b in ranges], duration=start / TARGET_SR,
+    )
+
+
+class _Worker:
+    """Hears `again`'s decodes in turn, and keeps the audio it was given."""
+
+    def __init__(self, *again):
+        self.again, self.audio = list(again), []
+
+    async def submit_many(self, pieces, _model_key):
+        self.audio += pieces
+        heard = [self.again.pop(0) for _piece in pieces]
+        if any(isinstance(result, Exception) for result in heard):
+            raise next(result for result in heard if isinstance(result, Exception))
+        return [_decode(tokens) for tokens in heard]
+
+
+async def _heard(files, results, worker, model="parakeet-v3:int8"):
+    state = SimpleNamespace(worker=worker, ready=True, audio_pool=None)  # None: asyncio's own pool
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    return await routes._hear_numerals(request, files, [_decode(tokens) for tokens in results], model)
+
+
+@pytest.mark.asyncio
+async def test_issue_115_a_number_wrong_in_roman_numerals_is_heard_again():
+    worker = _Worker(SAID, SAID)
+    [result] = await _heard([_file(54)], [WRONG], worker)
+    # Only the number changes: the rest is as the piece heard it.
+    assert result.text == "CHAPTER twenty six. Lysander."
+    assert routes._group_words(routes._extract(result)) == [
+        ("CHAPTER", 0.0, 0.0), ("twenty", 0.72, 0.72), ("six.", 1.04, 1.2), ("Lysander.", 1.84, 2.4)
+    ]
+    assert [(audio[0] / TARGET_SR, audio.size / TARGET_SR) for audio in worker.audio] == [(0, 6), (0, 10)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("numeral", ["XXIX", "XXIV", "XXY", "X"])
+async def test_every_wrong_spelling_is_put_right(numeral):
+    [result] = await _heard([_file(54)], [_numbered(numeral)], _Worker(SAID, SAID))
+    assert result.text == "CHAPTER twenty six. Lysander."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "again",
+    [
+        [SAID, [*SAID[:2], *SAID[3:]]],  # twenty-six and twenty: which is it?
+        [SAID, WRONG],
+        [SAID, []],
+        [SAID, SAID[1:]],  # the heading not heard, so nothing says the number is its
+        [[], []],
+        [RuntimeError("no"), SAID],
+    ],
+    ids=["two numbers", "a numeral again", "nothing in one", "no heading", "nothing", "a failure"],
+)
+async def test_the_numeral_stays_unless_both_decodes_hear_the_same_number(again):
+    [result] = await _heard([_file(54)], [WRONG], _Worker(*again))
+    assert result.text == "CHAPTER XX. Lysander."
+
+
+@pytest.mark.asyncio
+async def test_a_numeral_that_is_right_stays_as_it_is_written():
+    [result] = await _heard([_file(54)], [_numbered("XXVI")], _Worker(SAID, SAID))
+    assert result.text == "CHAPTER XXVI. Lysander."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["Henry VIII was king", "THE XX CLUB", "Chapter twenty six Lysander", "and I did"])
+async def test_words_that_are_no_heading_s_numeral_are_not_decoded_again(text):
+    worker = _Worker()
+    words = [("\u2581" + word, 0.4 * i) for i, word in enumerate(text.split())]
+    [result] = await _heard([_file(54)], [words], worker, "parakeet-v3:int8")
+    assert result.text == text and not worker.audio
+
+
+@pytest.mark.asyncio
+async def test_capitals_that_only_look_like_a_numeral_stay():
+    words = [("\u2581WHAT", 0.0), ("\u2581DID", 0.4), ("\u2581HE", 0.8)]
+    lower = [("\u2581What", 0.4), ("\u2581did", 0.8), ("\u2581he", 1.2)]
+    [result] = await _heard([_file(54)], [words], _Worker(lower, lower))
+    assert result.text == "WHAT DID HE"
+
+
+@pytest.mark.asyncio
+async def test_whisper_is_left_alone():
+    worker = _Worker()
+    [result] = await _heard([_file(20)], [WRONG], worker, "whisper-small:int8")
+    assert result.text == "CHAPTER XX. Lysander." and not worker.audio
+
+
+@pytest.mark.asyncio
+async def test_each_numeral_is_heard_where_it_is_in_its_own_piece_and_file():
+    # The second file's second piece has two headings, 12 s into it and 30 s.
+    late = [[(token, at + shift) for token, at in WRONG] for shift in (12.0, 30.0)]
+    plain = [("\u2581Hello", 0.2)]
+    seven = [("\u2581Chapter", 0.4), ("\u25817", 1.1), (".", 1.3)]
+    shifted = [(token, at + 0.4) for token, at in SAID]
+    worker = _Worker(seven, seven, shifted, shifted)  # the last heading first
+    results = await _heard([_file(20), _file(10, 50)], [plain, plain, late[0] + late[1]], worker)
+    assert [result.text for result in results] == [
+        "Hello", "Hello", "CHAPTER twenty six. Lysander. CHAPTER 7. Lysander."
+    ]
+    # 30 s into the file: its first piece is 10 s long.
+    assert [audio[0] / TARGET_SR for audio in worker.audio] == pytest.approx([39.6, 39.6, 21.6, 21.6])
+    times = results[2].timestamps
+    assert times == sorted(times)
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [
+        ("Chapter one hundred and twenty six Lysander", 126),
+        ("Chapter five. Two towers", 5),
+        ("Chapter 26 Lysander", 26),
+        ("Chapter twenty-six and then", 26),
+        ("Chapter twenty I was born", 20),
+        ("Chapter XX Lysander", None),
+        ("Chapter Lysander", None),
+        ("Chapter", None),
+    ],
+)
+def test_the_number_after_a_heading(text, number):
+    info = {"tokens": ["\u2581" + word for word in text.split()], "timestamps": [0.3 * i for i in range(len(text.split()))]}
+    heard = routes._number_after(info, "CHAPTER", 0.2)
+    assert (heard and heard[0]) == number
+
+
+@pytest.mark.parametrize(("numeral", "value"), [("I", 1), ("IV", 4), ("XX", 20), ("XXVI", 26), ("XLIX", 49), ("CXII", 112), ("XXY", 0)])
+def test_roman_value(numeral, value):
+    assert routes._roman_value(numeral) == value

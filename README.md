@@ -693,6 +693,17 @@ its input ended. Every word the chunk heard stays. Each such stretch costs one m
 it. On a clip short enough to be one chunk, VAD runs only once it has 3 s or
 more with no word. A redo that fails keeps what was heard.
 
+**Chapter numbers.** Where a piece starts at a chapter heading, as one after a
+long silence cut out does, Parakeet can switch to capitals and Roman numerals,
+and it can't spell every number so: "Chapter twenty-six" came back as
+"CHAPTER XX." (#115). Moving the start or the end of the piece by 10 ms turns
+it on or off, so no place for the cut is safe. So a Roman numeral right after
+a word in capitals is decoded again twice, 6 s and 10 s from just before that
+word, and where both hear the same number there, and not the one the numeral
+says, it is put in the numeral's place ("CHAPTER twenty six."). Nothing else
+changes, and where the two disagree, or fail, what was heard stands. This is
+for Parakeet only: Whisper returns no times to find the number by.
+
 **Made-up last words.** Where audio ends in a pause, Parakeet can add a word
 that was never said: a clip ending half a second after "he muttered" came back
 as "he muttered, and" (#110). `PARAKEET_CHECK_ENDINGS=true` turns on a check
