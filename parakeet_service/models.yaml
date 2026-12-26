@@ -416,9 +416,10 @@ aligners:
         cpu_only: true
         files:
           model.onnx: onnx/model_q4.onnx
-      # Hears badly, as its convolutions are in 8 bits too: it scores many words
-      # that were said as if they weren't, and can change a right number. Kept
-      # for clients that name it.
+      # Hears badly: it scores many words that were said as if they weren't, and
+      # can change a right number. The other aligners' int8 files have 8-bit
+      # convolutions too and hear well, so only a measurement shows it. Kept for
+      # clients that name it.
       int8:
         repo: onnx-community/wav2vec2-base-960h-ONNX
         revision: "729c1a6730fb549c20a1c73a3d3f96f11020225e"
