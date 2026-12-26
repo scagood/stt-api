@@ -104,8 +104,8 @@ def checks(pieces: Sequence[Any], heard: Sequence[Heard], rate: int) -> list[Che
 
 
 def _is_number(word: str) -> bool:
-    """Whether a word is a number, or a part of one ("hundred", "oh")."""
-    return number_parse.values(word) != {()}
+    """Whether a word is a number, or a part of one ("hundred", the "o" of "one o five")."""
+    return word == "o" or number_parse.values(word) != {()}
 
 
 def _number_after(heard: Heard, heading: str, at: float) -> Optional[tuple[int, int, int]]:

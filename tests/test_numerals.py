@@ -250,6 +250,7 @@ async def test_issue_115_a_batch_has_the_number_that_was_said(request_115):
         ("Chapter one eighteen oh one", None),
         ("Chapter one 1801", None),
         ("Chapter one oh six", None),
+        ("Chapter one o five Does the whale", None),
         ("Chapter twenty hundred", None),
         ("Chapter twenty twenty six", None),
         ("Chapter 26.5 Lysander", None),
