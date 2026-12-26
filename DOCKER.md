@@ -59,7 +59,15 @@ docker run -d --name parakeet-gpu -p 5092:5092 --gpus all \
 - A Radeon AI PRO R9700 or RX 9070 (`gfx1201`). Another AMD GPU needs its own
   `device-gfx` name in `Dockerfile.amd`.
 - The `amdgpu` driver on the host, with `/dev/kfd` there. ROCm itself is in the
-  image.
+  image. [AMD supports](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/reference/system-requirements.html)
+  the R9700 on Ubuntu 26.04.1, 24.04.5 and 22.04.5, and RHEL 10.3 and 9.9.
+
+Check that the driver sees the card before building. This lists `/dev/kfd` and a
+`renderD` device, or shows what the driver said:
+
+```bash
+uname -r; ls -l /dev/kfd /dev/dri/renderD* || sudo dmesg | grep -i amdgpu | tail -20
+```
 
 ```bash
 # Build and run with Docker Compose
@@ -175,7 +183,10 @@ curl -X POST http://localhost:5092/v1/audio/transcriptions \
 - `docker logs parakeet-amd` names what is missing: the kernel's driver, the
   `--device` options, or the group that owns `/dev/kfd`.
 - With an AMD GPU built into the processor as well, set `PARAKEET_GPU_DEVICE_ID`
-  to the card's number in the list `scripts/amd_check.py` prints.
+  to the card's number in the list `scripts/amd_check.py` prints. The script
+  picks the card by itself.
+- Docker says `empty group name`: `/dev/kfd` isn't there. See the driver check
+  under [AMD GPU Deployment](#amd-gpu-deployment).
 
 **GPU not detected (NVIDIA):**
 - Verify NVIDIA Container Toolkit: `nvidia-smi` should work inside container

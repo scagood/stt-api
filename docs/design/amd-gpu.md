@@ -144,8 +144,10 @@ weights (about 2.5 GB in fp32, 1.3 GB in fp16), so all five could take about
   the model file, length, GPU type and MIGraphX version, so an upgrade or another
   card never picks up a stale one. Each holds a copy of the weights.
 - **A GPU is usable** when `migraphx` is installed, the kernel lists an AMD GPU
-  and `/dev/kfd` can be opened. With `PARAKEET_USE_GPU=true` anything less stops
+  of the type the image is built for, and `/dev/kfd` can be opened. With `PARAKEET_USE_GPU=true` anything less stops
   startup and says which part is missing. With `auto` it runs on the CPU.
+- **Output that isn't finite is an error.** The decoder would write it as
+  `<unk>`, or as silence, and speech would be lost without a word.
 - **`true` means the encoder must be on the GPU.** What this design keeps on the
   CPU is allowed there, and `/health` says so.
 
@@ -157,9 +159,9 @@ weights (about 2.5 GB in fp32, 1.3 GB in fp16), so all five could take about
 | Question | Passes when |
 |---|---|
 | Does it start at all? | The GPU is listed, and a program compiles and runs |
-| Does it lose speech? | fp32 on the GPU loses no words against the same files on the CPU, on real audio. Any it changes are listed |
+| Are the words right? | fp32 on the GPU gives the same words as the same files on the CPU, on real audio: none missing, changed or added |
 | Does the other export lose speech? | It loses no more words than the files we use elsewhere, short clips included. **Passed**, on a CPU, above |
-| Is fp16 accurate enough? | No words lost against fp32. If some are, fp16 stays off |
+| Are fp16's words right? | The same, against fp16 on the CPU. If not, fp16 stays off and fp32 can still be used. What fp16 changes against fp32, both on the CPU, is reported apart: that is the file's doing, not the card's |
 | Compile time | Reported for each length, then loaded from disk on the second start |
 | Speed | Reported as seconds of audio per second, against the CPU. The encoder's time is also how long it holds up other requests |
 | Memory | Stays level over a few hundred clips of mixed lengths |
@@ -170,7 +172,15 @@ Memory is there because
 MIGraphX reach 22 GB during one short request, on a different AMD GPU and through
 ONNX Runtime. It stopped there.
 
-If the GPU loses words or memory keeps growing, this doesn't merge, and PyTorch
+The clips start and end in pauses. On half a word the model guesses, and two
+correct runs can guess differently.
+
+With ONNX Runtime in the GPU's place, 60 clips (6159 words) pass both word
+questions. fp16 changes 4 of those words against fp32 and loses none. Its file
+counts frames in half precision, so in a clip over 20 s it can ignore the last
+10 to 20 ms.
+
+If the GPU gets words wrong in fp32 or memory keeps growing, this doesn't merge, and PyTorch
 for ROCm is the next thing to try.
 
 ## Later

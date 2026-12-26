@@ -26,7 +26,7 @@ from typing import Any, List, Mapping, Sequence, Union
 
 import numpy as np
 
-logger = logging.getLogger("parakeet_v3")
+logger = logging.getLogger(__name__)
 
 PROVIDER = "MIGraphX"
 _OUTPUTS = ["outputs", "encoded_lengths"]
@@ -86,7 +86,10 @@ class FixedLengthEncoder:
         with self._lock:
             # Copied under the lock: the next run may reuse the program's buffers.
             encoded, steps = (np.array(x) for x in self._execute(self._programs[frames], padded, used))
-        return encoded[0, :, : int(steps[0])]
+        encoded = encoded[0, :, : int(steps[0])]
+        if not np.isfinite(encoded).all():  # a decoder would write it as words, or as silence
+            raise RuntimeError(f"the GPU's output for {used} frames of audio, padded to {frames}, has values that aren't finite")
+        return encoded
 
     @staticmethod
     def _execute(program: Any, features: np.ndarray, length: int) -> Any:
