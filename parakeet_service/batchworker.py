@@ -243,8 +243,11 @@ class BatchWorker:
 
 
 def _infer_batch(model, wavs: List[np.ndarray]) -> List[Any]:
-    if len(wavs) == 1:
-        return [model.recognize(wavs[0])]
+    # A model that can't be given padded clips (model._mixes_lengths) takes a
+    # batch only of equal lengths.
+    mixed = len({wav.size for wav in wavs}) > 1
+    if len(wavs) == 1 or (mixed and not getattr(model, "mixes_lengths", True)):
+        return [model.recognize(wav) for wav in wavs]
     result = model.recognize(wavs)
     if isinstance(result, list):
         return result
