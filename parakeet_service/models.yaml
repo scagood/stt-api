@@ -379,11 +379,12 @@ models:
 # (letters only; numbers keep the model's times), upper, lower.
 #
 # An aligner runs where the models do (#54): on a GPU host, on CUDA, unless its
-# quantization says `cpu_only: true`. The int8 ones do: ONNX Runtime has no CUDA
-# kernels for their 8-bit ops (DynamicQuantizeLinear, ConvInteger, MatMulInteger
-# on uint8), so on CUDA most of the graph would still run on the CPU, copied to
-# and fro. As a model's fp32 is, default_quantization is the default whatever the
-# hardware, so on a GPU a request asks for fp16 (omnilingual-ctc-300m has none:
+# quantization says `cpu_only: true`. q4 does, as it hasn't been tried on one.
+# The int8 ones do too: ONNX Runtime has no CUDA kernels for their 8-bit ops
+# (DynamicQuantizeLinear, ConvInteger, MatMulInteger on uint8), so on CUDA most
+# of the graph would still run on the CPU, copied to and fro. As a model's fp32
+# is, default_quantization is the default whatever the hardware, so on a GPU a
+# request asks for fp16 (omnilingual-ctc-300m has none:
 # fp32). NOT TESTED ON A GPU. If CUDA misbehaves for aligners,
 # PARAKEET_ALIGN_GPU=false keeps them all on the CPU, as before.
 #
@@ -399,7 +400,7 @@ aligners:
     normalisers: [english, upper]
     blank: "<pad>"
     separator: "|"
-    default_quantization: int8
+    default_quantization: q4
     quantizations:
       fp32:
         repo: onnx-community/wav2vec2-base-960h-ONNX
@@ -409,6 +410,15 @@ aligners:
         revision: "729c1a6730fb549c20a1c73a3d3f96f11020225e"
         files:
           model.onnx: onnx/model_fp16.onnx
+      q4:
+        repo: onnx-community/wav2vec2-base-960h-ONNX
+        revision: "729c1a6730fb549c20a1c73a3d3f96f11020225e"
+        cpu_only: true
+        files:
+          model.onnx: onnx/model_q4.onnx
+      # Hears badly, as its convolutions are in 8 bits too: it scores many words
+      # that were said as if they weren't, and can change a right number. Kept
+      # for clients that name it.
       int8:
         repo: onnx-community/wav2vec2-base-960h-ONNX
         revision: "729c1a6730fb549c20a1c73a3d3f96f11020225e"

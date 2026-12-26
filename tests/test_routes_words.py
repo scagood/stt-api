@@ -181,7 +181,7 @@ async def test_word_request_is_aligned_on_the_align_pool(calls):
     body = await _transcribe(language="en", aligner_name=BASE)
     assert [c["words"] for c in calls] == [WORDS]
     assert calls[0]["language"] == "en"
-    assert calls[0]["aligner"] == (BASE, "int8")  # its default_quantization
+    assert calls[0]["aligner"] == (BASE, "q4")  # its default_quantization
     assert calls[0]["thread"].startswith("align")  # not the audio pool, not the loop
     assert [(w["word"], w["start"], w["end"]) for w in body["words"]] == [
         ("hello", 0.1, 0.4),
@@ -590,7 +590,7 @@ async def test_a_number_only_in_the_context_does_not_queue_to_hear_it(calls, sti
     try:
         text, _segments, _words = await routes._stitch_request(
             SimpleNamespace(app=SimpleNamespace(state=state)), prepared, [result],
-            speak=True, language="en", aligner_choice=(BASE, "int8"),
+            speak=True, language="en", aligner_choice=(BASE, "q4"),
         )
     finally:
         state.audio_pool.shutdown()
@@ -778,7 +778,7 @@ async def test_whisper_words_need_an_aligner(calls):
 async def test_whisper_s_number_to_hear_queues_on_the_align_pool(calls, stitched, speak, monkeypatch):
     # its words come from its text, for _needs_aligner as for _stitch, so the
     # aligner's model never runs on an audio-pool worker
-    monkeypatch.setattr(routes, "SPOKEN_NUMBERS_ALIGNER", (BASE, "int8"))
+    monkeypatch.setattr(routes, "SPOKEN_NUMBERS_ALIGNER", (BASE, "q4"))
     body = await _transcribe_whisper("whisper-base", language="en", aligner_name=None, text="That'll be £2.10 please.")
     assert body["text"] == "That'll be two pounds ten please."
     assert stitched == ["align"]
@@ -962,7 +962,7 @@ async def test_issue_64_two_seconds_of_silence_reach_no_model(monkeypatch, vad_f
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        (None, (BASE, "int8")),  # unset: wav2vec2-base-960h at its default_quantization
+        (None, (BASE, "q4")),  # unset: wav2vec2-base-960h at its default_quantization
         ("", None),
         ("  ", None),
         (" Wav2vec2-Base-960h:FP16 ", (BASE, "fp16")),

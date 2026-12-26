@@ -222,7 +222,7 @@ _CPU = ["CPUExecutionProvider"]
 def _providers(variant: dict[str, Any]) -> list[Any]:
     """Where an aligner `variant` runs: on the GPU when the models resolve to it
     (providers.resolve_providers), else on the CPU. A variant the catalog marks
-    cpu_only (int8) stays on the CPU, and PARAKEET_ALIGN_GPU=false keeps them all there."""
+    cpu_only (int8, q4) stays on the CPU, and PARAKEET_ALIGN_GPU=false keeps them all there."""
     return _CPU if variant["cpu_only"] or not ALIGN_GPU else resolve_providers()
 
 

@@ -317,7 +317,7 @@ ENGLISH = {"blank": "<pad>", "separator": "|", "normalisers": ["english", "upper
 
 
 def test_text_outside_the_model_alphabet_keeps_model_times(monkeypatch):
-    monkeypatch.setitem(aligner._loaded, "wav2vec2-base-960h:int8", ((object(), VOCAB), 0.0))
+    monkeypatch.setitem(aligner._loaded, "wav2vec2-base-960h:q4", ((object(), VOCAB), 0.0))
     ran = []
 
     def fake_emission(_session, _wav):
@@ -591,7 +591,7 @@ def test_spoken_numbers_share_the_aligners_other_alphabet_rule():
 
 
 def test_one_foreign_word_in_english_is_still_aligned(monkeypatch):
-    monkeypatch.setitem(aligner._loaded, "wav2vec2-base-960h:int8", ((object(), VOCAB), 0.0))
+    monkeypatch.setitem(aligner._loaded, "wav2vec2-base-960h:q4", ((object(), VOCAB), 0.0))
     seen = []
 
     def fake_emission(_session, _wav):
@@ -763,7 +763,7 @@ def test_a_vocab_without_the_catalogs_tokens_is_a_failed_load(monkeypatch, tmp_p
     monkeypatch.setattr(providers.ort, "InferenceSession", lambda *a, **k: object(), raising=False)
     monkeypatch.setattr(aligner, "build_sess_options", lambda *a, **k: None)
     assert aligner.for_chunk(np.zeros(16000), "en", "wav2vec2-base-960h") is None  # not a 500
-    assert aligner.status()["wav2vec2-base-960h:int8"] == "failed"
+    assert aligner.status()["wav2vec2-base-960h:q4"] == "failed"
 
 
 def test_aligner_session_uses_its_own_threads_without_spinning(monkeypatch, tmp_path):
@@ -801,10 +801,10 @@ def test_aligners_run_on_the_gpu_when_the_models_do_unless_cpu_only(monkeypatch)
     assert aligner._providers(_variant("fp16")) == ["CPUExecutionProvider"]
 
 
-def test_the_built_in_catalog_keeps_only_int8_aligners_on_the_cpu():
+def test_the_built_in_catalog_keeps_int8_and_q4_aligners_on_the_cpu():
     for name, spec in aligner.ALIGNER_CONFIGS.items():
         for quant, variant in spec["quantizations"].items():
-            assert variant["cpu_only"] == (quant == "int8"), f"{name}:{quant}"
+            assert variant["cpu_only"] == (quant in ("int8", "q4")), f"{name}:{quant}"
 
 
 class _BoundSession:

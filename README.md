@@ -249,9 +249,9 @@ The same clip, before and after (seconds):
 | jumps | 1.04–1.36 | 1.12–1.36 |
 
 Name the aligner as you name a model, with its precision after a colon
-(`aligner=mms-300m-forced-aligner:fp32`); without one you get `int8`. There is
-no default aligner: a request that names none gets Parakeet's times.
-`GET /v1/aligners` lists them:
+(`aligner=mms-300m-forced-aligner:fp32`); without one you get `int8`, or `q4`
+for `wav2vec2-base-960h`. There is no default aligner: a request that names
+none gets Parakeet's times. `GET /v1/aligners` lists them:
 
 | Aligner | Languages | Error, start / end (English TTS) | License |
 |---|---|---|---|
@@ -274,15 +274,18 @@ curl http://localhost:5092/v1/audio/transcriptions \
 ```
 
 Each aligner comes in `int8` (the default) and `fp32`, which is about as
-accurate and 4x the download. All but `omnilingual-ctc-300m` also come in
-`fp16`, half the download of `fp32`, for GPUs: on a CPU, keep `fp32` or `int8`,
-since ONNX Runtime upcasts `fp16` there, which is slower than `fp32`.
+accurate and 4x the download. `wav2vec2-base-960h` is the exception: its
+default is `q4`, which is as accurate as its `fp32`. Its `int8` stays for
+clients that name it, but [it hears worse](#forced-alignment). All but
+`omnilingual-ctc-300m` also come in `fp16`, half the download of `fp32`, for
+GPUs: on a CPU, keep `fp32`, `int8` or `q4`, since ONNX Runtime upcasts `fp16`
+there, which is slower than `fp32`.
 
 **On a GPU server**, `fp16` and `fp32` aligners run on the GPU, as the models
-do. `int8` always runs on the CPU: ONNX Runtime has no CUDA kernels for its
-8-bit operations. The default stays `int8` whatever the hardware, so to align
-on the GPU, ask for it: `aligner=mms-300m-forced-aligner:fp16`, or
-`omnilingual-ctc-300m:fp32`. This has not been tested on a GPU yet;
+do. `int8` and `q4` always run on the CPU: ONNX Runtime has no CUDA kernels for
+`int8`'s 8-bit operations, and `q4` hasn't been tried there. The default stays
+the same whatever the hardware, so to align on the GPU, ask for it:
+`aligner=mms-300m-forced-aligner:fp16`, or `omnilingual-ctc-300m:fp32`. This has not been tested on a GPU yet;
 `PARAKEET_ALIGN_GPU=false` keeps every aligner on the CPU, as before.
 
 Which aligners exist, and the languages each
@@ -319,10 +322,10 @@ An invented word in a pause takes the pause, but a long one invented in the
 middle of continuous speech pushes its neighbours aside.
 
 **Cost.** The aligner runs one request at a time, on its own CPU threads
-(`int8`, or any aligner without a GPU) or on the GPU (`fp16` and `fp32` on a
+(`int8`, `q4`, or any aligner without a GPU) or on the GPU (`fp16` and `fp32` on a
 GPU server), so it never holds up other requests' audio decoding. Each
-aligner downloads on the first request that names it (int8: ~320 MB, or
-~95 MB for `wav2vec2-base-960h`) and adds roughly 3 s per 30 s of audio on a
+aligner downloads on the first request that names it (~320 MB, or
+~90 MB for `wav2vec2-base-960h`) and adds roughly 3 s per 30 s of audio on a
 4-core machine (2 s for `wav2vec2-base-960h`). If a download fails, words keep
 Parakeet's times and the load is retried every 5 minutes; `/health` lists
 the aligners that failed to load under `failed`.
@@ -371,7 +374,7 @@ a code or a time is read as an amount (`911` as "nine hundred eleven",
 `wav2vec2-base-960h`; the other aligners haven't been measured for it yet.
 
 **Cost.** Most chunks with a number need the aligner (97% in our test corpus),
-whether or not the request names one: it downloads on first use (~95 MB) and
+whether or not the request names one: it downloads on first use (~90 MB) and
 stays loaded, and each such chunk queues with word requests on the aligner's
 single worker. Each number is then heard once more, in its own stretch of
 audio. On a 44 s chunk with 14 numbers (a 4-core cloud CPU), saying the numbers
@@ -495,14 +498,15 @@ scored under a threshold (`int8`):
 | `mms-300m-forced-aligner` | 1.0% / 97.3% | 3.0% / 99.3% |
 | `wav2vec2-large-xlsr-53-english` | 2.4% / 100% | 3.3% / 100% |
 | `omnilingual-ctc-300m` | 0.8% / 97.3% | 1.5% / 100% |
-| `wav2vec2-base-960h` | 5.9% / 100% | 8.3% / 100% |
+| `wav2vec2-base-960h` (`q4`, on 50 other clips) | 4.7% / 100% | 5.4% / 100% |
 
 Rejecting words under 0.5 is a reasonable start. `wav2vec2-base-960h`
-mishears more, so it rejects more words that were said. Two things a score
-can't tell you: a word that wasn't said where the text puts it, but was said
-nearby ("the", "and"), can score high, since the aligner finds it there; and a
-word that wasn't said can pull its neighbours' scores down with it, as it
-takes their frames. A text that's wrong throughout shows as many low scores.
+mishears more, so it rejects more words that were said. Its `int8` rejects more
+still: 12.2% of them on the same 50 clips. Two things a score can't tell you: a
+word that wasn't said where the text puts it, but was said nearby ("the",
+"and"), can score high, since the aligner finds it there; and a word that
+wasn't said can pull its neighbours' scores down with it, as it takes their
+frames. A text that's wrong throughout shows as many low scores.
 
 **Limits.** The whole clip is aligned in one pass, whose memory grows with
 the audio's length times its text's, so audio is limited to
@@ -624,7 +628,7 @@ images already set the CPU or GPU ones (`PARAKEET_USE_GPU`, `PARAKEET_BATCHED`,
 | `PARAKEET_ORT_INTER_THREADS` | `1` | ONNX Runtime inter-op threads |
 | `PARAKEET_INFER_WORKERS` | logical CPUs ÷ intra-op threads, at most `4` | parallel inferences on CPU (`PARAKEET_BATCHED` off) |
 | `PARAKEET_AUDIO_WORKERS` | physical cores, at most `8` | audio decoding and chunking threads |
-| `PARAKEET_ALIGN_THREADS` | physical cores, at most `4` | word aligner threads on the CPU (`int8`, or any aligner without a GPU) |
+| `PARAKEET_ALIGN_THREADS` | physical cores, at most `4` | word aligner threads on the CPU (`int8`, `q4`, or any aligner without a GPU) |
 | `PARAKEET_ALIGN_GPU` | `true` | run `fp16` and `fp32` word aligners on the GPU when the models use it; `false` keeps them all on the CPU |
 
 Core counts respect the affinity mask and the cgroup CPU quota; see
