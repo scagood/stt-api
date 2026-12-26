@@ -20,7 +20,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 
-from . import aligner, number_parse, retime, spoken
+from . import aligner, numerals, retime, spoken
 from .audio import load_audio
 from .chunker import FRAME, frame_rms, plan_chunks, silero_speech, slice_chunks, speech_segments
 from .config import (
@@ -1825,146 +1825,35 @@ async def _drop_made_up_ends(
     return kept
 
 
-# As its input starts at a chapter heading (a piece after a long silence cut
-# out does), Parakeet can switch to capitals and Roman numerals, and it can't
-# spell every number so: "Chapter twenty-six" came back "CHAPTER XX.",
-# "CHAPTER XXIX." and "CHAPTER XXY", or right, as the start or the end of the
-# input moved by 10 ms (#115). No place for the cut is safe, and a short input
-# seldom does it. So a Roman numeral after a word in capitals is decoded again
-# twice, from _NUMERAL_LEAD_SEC before that word and each of _NUMERAL_SEC
-# long, and where both hear the same other number, theirs replaces it.
-_ROMAN = re.compile(r"[IVXLCDM]+|[IVX]{2,}[A-Z]")
-_HEADING = re.compile(r"[^\W\d_a-z]{4,}")
-_NUMERAL_LEAD_SEC = 0.4
-_NUMERAL_SEC = (6.0, 10.0)
-# The most words a chapter's number takes: "one hundred and twenty six".
-_NUMERAL_WORDS = 5
-
-
-def _roman_value(numeral: str) -> int:
-    """What a Roman numeral adds up to; 0 for one with another letter in it ("XXY")."""
-    digits = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
-    worth = [digits.get(letter, 0) for letter in numeral]
-    if 0 in worth:
-        return 0
-    return sum(-low if low < high else low for low, high in zip(worth, worth[1:] + [0]))
-
-
-def _numerals(info: Dict[str, Any]) -> List[int]:
-    """Which of a result's words (_word_spans of `info`, its _extract) are
-    Roman numerals after a word in capitals."""
-    if not any(_ROMAN.match(token.strip("\u2581 ")) for token in info["tokens"]):
-        return []
-    words = [re.sub(r"\W", "", word) for word, _first, _last in _word_spans(info["tokens"])]
-    return [
-        index
-        for index in range(1, len(words))
-        if _ROMAN.fullmatch(words[index]) and _HEADING.fullmatch(words[index - 1])
-    ]
-
-
-def _number_after(info: Dict[str, Any], heading: str, at: float) -> Optional[Tuple[int, int, int]]:
-    """The number a decode (`info`, its _extract) heard right after
-    `heading`, a word it heard within _MADE_UP_MATCH_SEC of `at` s: its
-    value, and its first and last token. None if it heard no number there,
-    or one in Roman numerals again."""
-    spans = _word_spans(info["tokens"])
-    near = [
-        index
-        for index, (word, first, _last) in enumerate(spans)
-        if _seam_key(word) == _seam_key(heading) and abs(info["timestamps"][first] - at) <= _MADE_UP_MATCH_SEC
-    ]
-    if not near:
-        return None
-    start = min(near, key=lambda index: abs(info["timestamps"][spans[index][1]] - at)) + 1
-    heard = None
-    for stop in range(start, min(len(spans), start + _NUMERAL_WORDS)):
-        said = " ".join(word for word, _first, _last in spans[start : stop + 1])
-        if number_parse.values(spans[stop][0]) == {()}:  # no number in it, nor in "XX" or "I"
-            if heard is not None and _seam_key(spans[stop][0]) == "and":
-                continue  # "one hundred and six": the next word says whether it is the number's
-            break
-        read = [value[0].number for value in number_parse.values(said) if len(value) == 1]
-        whole = [int(number) for number in read if number % 1 == 0]
-        if not whole:
-            break
-        heard = (max(whole), spans[start][1], spans[stop][2])
-        if re.search(r"[^\w\s]$", spans[stop][0]):
-            break  # "Chapter five. Two towers"
-    return heard
-
-
-def _numbered(result: Any, word: int, again: Sequence[Any], shift: float) -> Optional[Any]:
-    """`result` with its word `word`, a Roman numeral, as the number all of
-    `again` heard there (decoded from `shift` s after it), or None: they
-    don't agree, or agree with the numeral."""
-    info = _extract(result)
-    spans = _word_spans(info["tokens"])
-    heading, opens, _closes = spans[word - 1]
-    others = [_extract(other) for other in again]
-    heard = [_number_after(other, heading, info["timestamps"][opens] - shift) for other in others]
-    if None in heard or len({value for value, _first, _last in heard}) > 1:
-        return None
-    if heard[0][0] == _roman_value(re.sub(r"\W", "", spans[word][0])):
-        return None
-    _value, first, last = heard[0]
-    begin, end = spans[word - 1][2] + 1, spans[word][2] + 1  # with a lone word marker before it
-    tokens, timestamps = info["tokens"], info["timestamps"]
-    earliest, latest = timestamps[begin - 1], timestamps[end] if end < len(tokens) else math.inf
-    said = others[0]["tokens"][first : last + 1]
-    if not said[0].replace("\u2581", " ").startswith(" "):
-        said = ["\u2581" + said[0], *said[1:]]  # its marker was a token of its own
-    times = [min(max(at + shift, earliest), latest) for at in others[0]["timestamps"][first : last + 1]]
-    out = [*tokens[:begin], *said, *tokens[end:]]
-    return SimpleNamespace(text=_decoded(out), tokens=out, timestamps=[*timestamps[:begin], *times, *timestamps[end:]])
-
-
 async def _hear_numerals(
     request: Request, files: Sequence[_PreparedAudio], results: Sequence[Any], model_key: str
 ) -> List[Any]:
     """`results`, every file's pieces in order, with each chapter number
-    Parakeet wrote wrong in Roman numerals as it was said (_numbered). Only
-    the number changes. If decoding them again fails, what was heard stands."""
+    Parakeet spelled wrong in Roman numerals as it was said (numerals.py). If
+    decoding one again fails, what was heard stands."""
     results = list(results)
     if _family(model_key.partition(":")[0]) != "parakeet":
         return results  # Whisper returns no token times to find the number by
     loop, pool = asyncio.get_running_loop(), request.app.state.audio_pool
 
-    async def run(work: Callable[..., Any], *args: Any) -> Any:
-        return work(*args) if len(results) < 2 else await loop.run_in_executor(pool, work, *args)
+    def heard(decodes: Sequence[Any]) -> List[numerals.Heard]:
+        return [numerals.Heard(info["tokens"], info["timestamps"]) for info in map(_extract, decodes)]
 
-    def find() -> List[Tuple[int, int, float, List[Any]]]:
-        """(in results, its word, where its audio starts in the piece in s, that audio) for each numeral."""
-        found = []
-        pieces = [piece for prepared in files for piece in prepared.pieces]
-        for at, (piece, result) in enumerate(zip(pieces, results)):
-            info = _extract(result)
-            for word in reversed(_numerals(info)):  # the last first: putting one in moves those after it
-                heading = info["timestamps"][_word_spans(info["tokens"])[word - 1][1]]
-                begin = max(0, int((heading - _NUMERAL_LEAD_SEC) * TARGET_SR))
-                audio = [piece[begin : begin + int(seconds * TARGET_SR)] for seconds in _NUMERAL_SEC]
-                found.append((at, word, begin / TARGET_SR, audio))
-        return found
+    def find() -> List[numerals.Check]:
+        return numerals.checks([piece for prepared in files for piece in prepared.pieces], heard(results), TARGET_SR)
 
-    def put(again: Sequence[Any]) -> int:
-        changed = 0
-        for number, (at, word, shift, audio) in enumerate(found):
-            numbered = _numbered(results[at], word, again[len(audio) * number : len(audio) * (number + 1)], shift)
-            if numbered is not None:
-                results[at], changed = numbered, changed + 1
-        return changed
-
-    found = await run(find)
+    found = find() if len(results) < 2 else await loop.run_in_executor(pool, find)
     if not found:
         return results
     try:
-        again = await _infer(request, [part for *_found, audio in found for part in audio], model_key)
-        changed = await run(put, again)
-    except Exception:  # what was heard stands: never a failed request for a check
+        again = await _infer(request, [clip for check in found for clip in check.clips], model_key)
+        changed = numerals.corrected(heard(results), found, heard(again))
+    except Exception:  # never a failed request for a check
         logger.exception("decoding %d Roman numerals again failed; keeping them", len(found))
         return results
-    if changed:
-        logger.info("heard %d of %d numbers in Roman numerals as another number", changed, len(found))
+    for at, (tokens, times) in changed.items():
+        results[at] = SimpleNamespace(text=_decoded(tokens), tokens=tokens, timestamps=times)
+    logger.info("decoded %d Roman numerals again; %d pieces changed", len(found), len(changed))
     return results
 
 

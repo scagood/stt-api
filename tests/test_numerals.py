@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from fastapi import UploadFile
 
-from parakeet_service import routes
+from parakeet_service import numerals, routes
 from parakeet_service.config import TARGET_SR
 
 # The heading as a piece that starts at it hears it (token, start in s).
@@ -138,13 +138,13 @@ async def test_each_numeral_is_heard_where_it_is_in_its_own_piece_and_file():
     plain = [("\u2581Hello", 0.2)]
     seven = [("\u2581Chapter", 0.4), ("\u25817", 1.1), (".", 1.3)]
     shifted = [(token, at + 0.4) for token, at in SAID]
-    worker = _Worker(seven, seven, shifted, shifted)  # the last heading first
+    worker = _Worker(shifted, shifted, seven, seven)
     results = await _heard([_file(20), _file(10, 50)], [plain, plain, late[0] + late[1]], worker)
     assert [result.text for result in results] == [
         "Hello", "Hello", "CHAPTER twenty six. Lysander. CHAPTER 7. Lysander."
     ]
     # 30 s into the file: its first piece is 10 s long.
-    assert [audio[0] / TARGET_SR for audio in worker.audio] == pytest.approx([39.6, 39.6, 21.6, 21.6])
+    assert [audio[0] / TARGET_SR for audio in worker.audio] == pytest.approx([21.6, 21.6, 39.6, 39.6])
     times = results[2].timestamps
     assert times == sorted(times)
 
@@ -153,7 +153,7 @@ class _ByLength:
     """Hears a short piece as SAID and a longer one as WRONG."""
 
     async def submit_many(self, pieces, _model_key):
-        return [_decode(SAID if piece.size <= max(routes._NUMERAL_SEC) * TARGET_SR else WRONG) for piece in pieces]
+        return [_decode(SAID if piece.size <= max(numerals._CLIP_SEC) * TARGET_SR else WRONG) for piece in pieces]
 
 
 @pytest.fixture
@@ -221,11 +221,11 @@ async def test_issue_115_a_batch_has_the_number_that_was_said(request_115):
     ],
 )
 def test_the_number_after_a_heading(text, number):
-    info = {"tokens": ["\u2581" + word for word in text.split()], "timestamps": [0.3 * i for i in range(len(text.split()))]}
-    heard = routes._number_after(info, "CHAPTER", 0.2)
+    tokens = ["\u2581" + word for word in text.split()]
+    heard = numerals._number_after(numerals.Heard(tokens, [0.3 * at for at in range(len(tokens))]), "CHAPTER", 0.2)
     assert (heard and heard[0]) == number
 
 
 @pytest.mark.parametrize(("numeral", "value"), [("I", 1), ("IV", 4), ("XX", 20), ("XXVI", 26), ("XLIX", 49), ("CXII", 112), ("XXY", 0)])
-def test_roman_value(numeral, value):
-    assert routes._roman_value(numeral) == value
+def test_a_numeral_s_value(numeral, value):
+    assert numerals._value(numeral) == value
