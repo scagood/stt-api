@@ -85,7 +85,7 @@ async def _status(**kwargs):
 async def test_each_word_of_the_text_gets_times_and_a_score(heard):
     body = await _align("My love, — still", language="en")
     schemas.Alignment.model_validate(body)
-    assert body["aligner"] == f"{BASE}:int8" and body["language"] == "en" and body["duration"] == 2.0
+    assert body["aligner"] == f"{BASE}:q4" and body["language"] == "en" and body["duration"] == 2.0
     assert body["words"] == [
         {"word": "My", "start": 0.5, "end": 0.9, "score": 0.9},
         {"word": "love,", "start": pytest.approx(1.1), "end": pytest.approx(1.5), "score": 0.9},
@@ -147,7 +147,7 @@ async def test_text_the_aligner_cannot_align_is_a_400_saying_why(heard, monkeypa
 @pytest.mark.asyncio
 async def test_an_aligner_that_cannot_load_is_a_503_naming_it(heard, monkeypatch):
     monkeypatch.setattr(aligner, "for_chunk", lambda *_: None)
-    assert await _status() == (503, f"Aligner '{BASE}:int8' could not be loaded")
+    assert await _status() == (503, f"Aligner '{BASE}:q4' could not be loaded")
 
 
 @pytest.mark.asyncio

@@ -9,7 +9,7 @@ from parakeet_service import number_parse, routes, spoken
 from parakeet_service.config import TARGET_SR
 
 # The aligner a request names (option C: there is no default).
-EAR = ("wav2vec2-base-960h", "int8")
+EAR = ("wav2vec2-base-960h", "q4")
 from tests.test_number_parse import _say as _long_form
 
 

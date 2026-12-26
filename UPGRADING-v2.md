@@ -133,7 +133,8 @@ so switch those when the server upgrades.
   | `wav2vec2-base-960h` | English, the smallest and fastest, the least accurate |
 
   The precision goes after a colon (`aligner=mms-300m-forced-aligner:fp32`);
-  without one you get `int8`. `GET /v1/aligners` lists each one's precisions.
+  without one you get `int8`, or `q4` for `wav2vec2-base-960h`.
+  `GET /v1/aligners` lists each one's precisions.
   When you ask for word timestamps, `language` must be one the aligner
   aligns; a request without it is taken as the server's
   `PARAKEET_ALIGN_DEFAULT_LANGUAGE`, English unless your admin changed it.
@@ -276,7 +277,7 @@ repos and revisions to go back to. Put them in your own catalog (next section).
   you serve, then turn offline mode back on. Aligners aren't preloaded: while
   online, also send one word request naming each `aligner` (with its
   precision) your clients use. `wav2vec2-base-960h` is about
-  95 MB at int8; the others are about 320 MB at int8 and 1.2–1.3 GB at fp32.
+  90 MB at q4; the others are about 320 MB at int8 and 1.2–1.3 GB at fp32.
 - The service sets `HF_HUB_DISABLE_SHARED_BLOBS=1` so that each model's ONNX
   file stays next to its external data. Don't override it: onnxruntime 1.30
   refuses to load the split files.

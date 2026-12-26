@@ -2633,7 +2633,7 @@ _ALIGNMENT_RESPONSES: Dict[Union[int, str], Dict[str, Any]] = {
     415: _error("The audio could not be decoded.", "Audio could not be decoded"),
     503: _error(
         "The aligner could not be loaded; a request after 5 minutes tries again.",
-        "Aligner 'wav2vec2-base-960h:int8' could not be loaded",
+        "Aligner 'wav2vec2-base-960h:q4' could not be loaded",
     ),
 }
 
