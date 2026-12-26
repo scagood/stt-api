@@ -1,6 +1,6 @@
 # AMD GPU support (ROCm)
 
-Status: design, 2026-12-25. Nothing here has run on an AMD GPU yet. The code
+Status: built, 2026-12-26. Nothing here has run on an AMD GPU yet. The code
 stays on a branch, unmerged, until it passes on the card.
 
 ROCm is the main GPU target. The card is a Radeon AI PRO R9700 (`gfx1201`,
@@ -19,10 +19,10 @@ ROCm is the main GPU target. The card is a Radeon AI PRO R9700 (`gfx1201`,
 - **On AMD, Parakeet v3 uses a different export of the same weights.** The one we
   use elsewhere loses words when it is padded.
 
-## What is there today
+## What was there before
 
 Nothing for AMD. `Dockerfile.gpu` installs `onnxruntime-gpu`, and provider
-selection knows only CUDA and the CPU. On an AMD host that image refuses to start
+selection knew only CUDA and the CPU. On an AMD host that image refuses to start
 (`PARAKEET_USE_GPU=true`) or runs on the CPU (`auto`).
 
 ## Ways to run on the card
@@ -87,11 +87,21 @@ even get her head through the doorway." to nothing.
 istupakov's export of the same model keeps the mask. The same test, 29 clips of
 0.5 to 29 s padded to 15 or 30 s, gave **identical tokens and times on all 29**.
 The review of this design repeated it for all five lengths below: 91 of 91 in
-fp32, and 40 of 40 in fp16. So on AMD, fp32 and fp16 come from
-`istupakov/parakeet-tdt-0.6b-v3-onnx`. Its word error rate was close to the
-current files' when they replaced it in #42 (1.20% against 1.13% for fp32, on
-one English chapter). That was an earlier revision, since deleted, so the new
-one needs the same check.
+fp32, and the same words on 50 of 50 in fp16. So on AMD, fp32 and fp16 come from
+`istupakov/parakeet-tdt-0.6b-v3-onnx`.
+
+That export loses no more speech than the one we use elsewhere. Measured in fp32
+on the CPU, on five LibriVox readings, against the words both hear in long audio:
+
+| Same audio through | Words | Lost, Olicorne | Lost, istupakov |
+|---|---|---|---|
+| The model alone, 500 clips of 1 to 6 s | 3793 | 1469 | 1463 |
+| The whole service, 300 of those clips | 2284 | 710 | 679 |
+
+They differ on few clips (11 of 500 and 9 of 300), in both directions, so neither
+is better. On long audio, 22 minutes in 60 s pieces, both hear the same words but
+for 7 of 3423. The high losses are not new: Parakeet v3 often hears nothing in a
+short clip cut at random (#121), whichever export runs it.
 
 The price is that fp32 text on AMD can differ slightly from fp32 on other hosts.
 Today the same request gives the same result everywhere. If we want that back,
@@ -102,7 +112,8 @@ The rules the code keeps:
 - Pad the features, after they are computed and normalised, never the audio.
 - Run one clip at a time.
 - Trim the output to the clip's real length.
-- Refuse to pad a file that isn't marked as having a mask.
+- Pad only files marked as having a mask.
+- Refuse audio longer than the longest length, never cut it.
 - Compute features with NumPy, as on the CPU, so both hosts see the same input.
 
 Two other ways were set aside. Cutting audio to exact lengths needs neighbouring
@@ -120,12 +131,18 @@ weights (about 2.5 GB in fp32, 1.3 GB in fp16), so all five could take about
 - `providers.py` decides where things run. It holds what `model.py` did for CUDA,
   and `make_session()`, which makes every ONNX Runtime session of ours. (Those
   onnx-asr makes go away with it.)
-- `fixed_length.py` (on the AMD branch) holds the encoder wrapper. It has the
+- `amd.py` finds the GPU and says what is missing.
+- `fixed_length.py` holds the encoder wrapper. It has the
   `run()` and `get_providers()` of a session, so whatever holds an encoder need
-  not know it is on AMD. It doesn't depend on onnx-asr.
-- **Compiled programs are kept on disk**, beside the model cache. The key covers
+  not know it is on AMD. Neither file imports anything else of the service, or
+  onnx-asr, so both can move to another one as they are.
+- **The files for AMD are listed in `models.yaml`**, as `amd` under each precision
+  that has some. Listing them there is what marks an export as keeping its mask.
+- **All of a model's lengths load with it**, and each runs once. A length that
+  can't run then fails the start, not a request.
+- **Compiled programs are kept on disk**, in the model cache. The key covers
   the model file, length, GPU type and MIGraphX version, so an upgrade or another
-  card never picks up a stale one.
+  card never picks up a stale one. Each holds a copy of the weights.
 - **A GPU is usable** when `migraphx` is installed, the kernel lists an AMD GPU
   and `/dev/kfd` can be opened. With `PARAKEET_USE_GPU=true` anything less stops
   startup and says which part is missing. With `auto` it runs on the CPU.
@@ -134,16 +151,17 @@ weights (about 2.5 GB in fp32, 1.3 GB in fp16), so all five could take about
 
 ## What to test on the card
 
-`scripts/amd_check.py`, on the AMD branch, runs these and prints one report.
+`scripts/amd_check.py` runs these and prints one report. It uses only `amd.py` and
+`fixed_length.py`, not the service.
 
 | Question | Passes when |
 |---|---|
 | Does it start at all? | The GPU is listed, and a program compiles and runs |
-| Does it lose speech? | fp32 on the GPU gives the same words as the same files on the CPU, on real audio |
-| Does the other export lose speech? | It loses no more words than the files we use elsewhere, on the same audio, short clips included. Runs on a CPU, before the card arrives |
+| Does it lose speech? | fp32 on the GPU loses no words against the same files on the CPU, on real audio. Any it changes are listed |
+| Does the other export lose speech? | It loses no more words than the files we use elsewhere, short clips included. **Passed**, on a CPU, above |
 | Is fp16 accurate enough? | No words lost against fp32. If some are, fp16 stays off |
 | Compile time | Reported for each length, then loaded from disk on the second start |
-| Speed | Reported as seconds of audio per second, against the CPU |
+| Speed | Reported as seconds of audio per second, against the CPU. The encoder's time is also how long it holds up other requests |
 | Memory | Stays level over a few hundred clips of mixed lengths |
 | Would the decoder gain from the GPU? | Reported, to decide later |
 

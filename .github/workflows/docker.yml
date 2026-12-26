@@ -43,6 +43,11 @@ jobs:
           - flavor: gpu
             platforms: linux/amd64
             use_gpu: auto
+          # Likewise without a GPU: Parakeet runs on the CPU here, and
+          # amd_check.py's self-test runs MIGraphX, on its CPU target.
+          - flavor: amd
+            platforms: linux/amd64
+            use_gpu: auto
     steps:
       - uses: actions/checkout@v7
 
@@ -64,6 +69,12 @@ jobs:
           platforms: linux/amd64
           load: true
           cache-from: type=gha,scope=${{ matrix.flavor }}
+
+      - name: Self-test (MIGraphX compiles, saves, loads and runs)
+        if: matrix.flavor == 'amd'
+        env:
+          IMAGE: ${{ steps.build.outputs.imageid }}
+        run: docker run --rm "$IMAGE" python scripts/amd_check.py --self-test
 
       # Start the image as a replica starts: it answers /healthz only once
       # PARAKEET_PRELOAD_MODELS has loaded and run a warm-up inference through

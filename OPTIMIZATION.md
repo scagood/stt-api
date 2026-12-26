@@ -155,7 +155,9 @@ stt-api/
     ├── models.yaml              # Model and aligner catalog
     ├── audio.py                 # In-process decode (wave / single ffmpeg)
     ├── chunker.py               # Silero-VAD auto-chunking
-    ├── providers.py             # Where ORT sessions run: options, CUDA or CPU
+    ├── providers.py             # Where models run: CUDA, an AMD GPU or CPU
+    ├── amd.py                   # Finds the AMD GPU, or says what is missing
+    ├── fixed_length.py          # Encoders on an AMD GPU, with MIGraphX
     ├── model.py                 # Model loading and cache
     ├── batchworker.py           # InferencePool (CPU) + BatchWorker (GPU)
     ├── aligner.py               # CTC forced alignment for word timestamps

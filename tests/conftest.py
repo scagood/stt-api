@@ -30,6 +30,13 @@ except ImportError:
 
 
 @pytest.fixture(autouse=True)
+def _no_amd_install(monkeypatch):
+    """Tests run as on a host without MIGraphX, even where it is installed;
+    test_amd fakes it."""
+    monkeypatch.setitem(sys.modules, "migraphx", None)
+
+
+@pytest.fixture(autouse=True)
 def _hermetic_aligner(monkeypatch):
     """Nothing reaches the real aligner loader unless a test fakes it (fake
     aligner.for_chunk, or the hub as test_aligner's loader tests do): it would

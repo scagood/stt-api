@@ -32,6 +32,11 @@ VARIANTS = [
     pytest.param(config["onnx_asr_type"], variant["files"], id=f"{name}:{quant}")
     for name, config in MODEL_CONFIGS.items()
     for quant, variant in config["quantizations"].items()
+] + [
+    pytest.param(config["onnx_asr_type"], variant["amd"]["files"], id=f"{name}:{quant}:amd")
+    for name, config in MODEL_CONFIGS.items()
+    for quant, variant in config["quantizations"].items()
+    if "amd" in variant
 ]
 
 
@@ -132,3 +137,24 @@ def test_a_loaded_encoder_says_whether_it_can_mix_lengths(tmp_path, monkeypatch,
     monkeypatch.setattr(m, "_model_files", lambda _variant: (files, None))
     model, _runtime = m._load("parakeet-v3:fp16", True)
     assert model.mixes_lengths is not guarded
+
+
+def test_an_amd_encoder_replaces_the_one_onnx_asr_opened(tmp_path):
+    """onnx-asr opens a stand-in, and then encodes with the encoder put in its place."""
+    import numpy as np
+
+    class Encoder:
+        def run(self, outputs, inputs):
+            seen.append((outputs, sorted(inputs)))
+            return [np.zeros((1, 4, 2), np.float32), np.array([2])]
+
+    seen = []
+    names = next(v["amd"]["files"] for v in MODEL_CONFIGS["parakeet-v3"]["quantizations"].values() if "amd" in v)
+    files = _fake_files(tmp_path, "nemo-conformer-tdt", names)
+    files[m._ENCODER] = m._stand_in_model()
+    model = m._build_asr("nemo-conformer-tdt", files, ["CPUExecutionProvider"], None)
+    assert model.asr._encoder.get_providers() == ["CPUExecutionProvider"]
+    model.asr._encoder = Encoder()
+    encoded, lengths = model.with_timestamps().asr._encode(np.zeros((1, 128, 16), np.float32), np.array([16]))
+    assert seen == [(["outputs", "encoded_lengths"], ["audio_signal", "length"])]
+    assert encoded.shape == (1, 2, 4) and lengths.tolist() == [2]

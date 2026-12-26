@@ -1,8 +1,10 @@
-"""Where an ONNX Runtime session runs, and how one is made."""
+"""Where models run, and how an ONNX Runtime session is made."""
 from __future__ import annotations
 
 import threading
 from typing import Any, List, Optional
+
+from . import amd
 
 # Import config before ONNX Runtime so thread-pool environment limits are active.
 from .config import (
@@ -71,7 +73,25 @@ def build_sess_options(
     return options
 
 
+def amd_gpu() -> Optional[str]:
+    """The type of the AMD GPU to run encoders on, or None to stay on the CPU.
+    With PARAKEET_USE_GPU=true, raises when an AMD install can't use one."""
+    if USE_GPU == "false" or not amd.installed():
+        return None
+    problem = amd.problem(GPU_DEVICE_ID)
+    if problem is None:
+        return amd.gpus()[GPU_DEVICE_ID]
+    if USE_GPU == "true":
+        raise RuntimeError(f"PARAKEET_USE_GPU=true but the AMD GPU can't be used: {problem}")
+    return None
+
+
 def resolve_providers() -> List[Any]:
+    """The execution providers for an ONNX Runtime session. On an AMD install that
+    is the CPU: only the encoders with `amd` files in the catalog use the GPU."""
+    if amd.installed():
+        amd_gpu()  # raises if the GPU is required and missing
+        return ["CPUExecutionProvider"]
     cuda_runtime_ready = preload_cuda_libraries()
     available = set(ort.get_available_providers())
     has_cuda = cuda_runtime_ready and "CUDAExecutionProvider" in available
