@@ -169,6 +169,15 @@ def _group(words: Sequence[str], at: int) -> _Read:
     return value * 100 + tail[0], used + linked + tail[1]
 
 
+def cardinal(words: Sequence[str]) -> _Read:
+    """The one whole number below a thousand that `words` (lower case, no
+    punctuation) open with, and how many of them it takes: "one hundred and
+    six", "26". Never digits read out one by one, a year or a price: "one
+    eighteen" opens with 1."""
+    read = _group(words, 0)
+    return read if read and read[0] < 1000 else None
+
+
 def _scaled(words: Sequence[str], at: int, smallest: int = 0) -> _Read:
     """"parseScaled": a whole number phrase, one scale at a time, each smaller
     than the last ("three thousand four thousand" is no one number). Rising

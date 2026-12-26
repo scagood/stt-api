@@ -701,8 +701,11 @@ it on or off, so no place for the cut is safe. So a Roman numeral right after
 a word in capitals is decoded again twice, 6 s and 10 s from just before that
 word, and where both hear the same number there, and not the one the numeral
 says, it is put in the numeral's place ("CHAPTER twenty six."). Nothing else
-changes, and where the two disagree, or fail, what was heard stands. This is
-for Parakeet only: Whisper returns no times to find the number by.
+changes, and where the two disagree, or fail, what was heard stands. So it does
+where the number runs on into another with no full stop between ("Chapter five
+Five o'clock"), as which words are the chapter's is then a guess. A lone "I" is
+never checked: it can be the word ("CHAPTER I have just returned"). This is for
+Parakeet only: Whisper returns no times to find the number by.
 
 **Made-up last words.** Where audio ends in a pause, Parakeet can add a word
 that was never said: a clip ending half a second after "he muttered" came back

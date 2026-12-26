@@ -22,12 +22,14 @@ from typing import Any, NamedTuple, Optional
 from . import number_parse
 
 # A numeral; one Parakeet broke off, "XXY", has another letter at its end.
-_NUMERAL = re.compile(r"[IVXLCDM]+|[IVX]{2,}[A-Z]")
+# Never a lone "I": it can be the word, "CHAPTER I have just returned".
+_NUMERAL = re.compile(r"(?!I$)(?:[IVXLCDM]+|[IVX]{2,}[A-Z])")
 _HEADING = re.compile(r"[^\W\d_a-z]{4,}")  # a word in capitals
 _LEAD_SEC = 0.4  # audio before the heading in a clip
 _CLIP_SEC = (6.0, 10.0)  # each clip's length
 _NEAR_SEC = 1.0  # the farthest apart two decodes time the same heading
 _MOST_WORDS = 5  # in a number: "one hundred and twenty six"
+_STOP = re.compile(r"[.:;!?\u2026]\W*$")  # what ends a heading's number: "Chapter five. Two towers"
 
 
 class Heard(NamedTuple):
@@ -101,10 +103,16 @@ def checks(pieces: Sequence[Any], heard: Sequence[Heard], rate: int) -> list[Che
     return found
 
 
+def _is_number(word: str) -> bool:
+    """Whether a word is a number, or a part of one ("hundred", "oh")."""
+    return number_parse.values(word) != {()}
+
+
 def _number_after(heard: Heard, heading: str, at: float) -> Optional[tuple[int, int, int]]:
     """The number `heard` right after `heading`, a word it heard about `at` s
     in: its value, and its first and last token. None if it heard no number
-    there, or one in Roman numerals again."""
+    there, one in Roman numerals again, or one that runs on into another
+    ("Chapter five Five o'clock"): which words are the chapter's is a guess."""
     words = _words(heard.tokens)
     near = [
         (abs(heard.times[word.spoken] - at), index)
@@ -114,22 +122,23 @@ def _number_after(heard: Heard, heading: str, at: float) -> Optional[tuple[int, 
     if not near or min(near)[0] > _NEAR_SEC:
         return None
     start = min(near)[1] + 1
-    number = None
-    for stop in range(start, min(len(words), start + _MOST_WORDS)):
-        word = words[stop].text
-        if number_parse.values(word) == {()}:  # no number in it, nor in "XX" or "I"
-            if number is not None and _letters(word).casefold() == "and":
-                continue  # "one hundred and six": the next word says whether it is the number's
+    parts: list[tuple[str, int]] = []  # and the word each is in: "twenty-six" is two
+    for index in range(start, min(len(words), start + _MOST_WORDS + 1)):
+        parts += [(part, index) for part in re.findall(r"[^\W_]+", words[index].text.casefold())]
+        if _STOP.search(words[index].text):
             break
-        said = " ".join(each.text for each in words[start : stop + 1])
-        read = [reading[0].number for reading in number_parse.values(said) if len(reading) == 1]
-        whole = [int(value) for value in read if value % 1 == 0]
-        if not whole:
-            break
-        number = max(whole), words[start].first, words[stop].last
-        if re.search(r"[^\w\s]$", word):
-            break  # "Chapter five. Two towers"
-    return number
+    read = number_parse.cardinal([part for part, _index in parts])
+    if read is None:
+        return None
+    value, used = read
+    if value == 0 or (used < len(parts) and _is_number(parts[used][0])):
+        return None
+    last = parts[used - 1][1]
+    if used < len(parts) and parts[used][1] == last:
+        return None  # it ends inside a word: "5th", "26.5"
+    if any(re.search(r"[^\w\s-]$", word.text) for word in words[start:last]):
+        return None  # "twenty, six" is two
+    return int(value), words[start].first, words[last].last
 
 
 def _replaced(heard: Heard, check: Check, again: Sequence[Heard]) -> Optional[Heard]:
@@ -144,6 +153,13 @@ def _replaced(heard: Heard, check: Check, again: Sequence[Heard]) -> Optional[He
     value, first, last = numbers[0]
     if value == _value(_letters(numeral.text)):
         return None
+    if check.word + 1 < len(words):  # is the word after the numeral the number's last, said once?
+        after = words[check.word + 1].text
+        ending = _words(again[0].tokens[first : last + 1])[-1].text
+        if _letters(after).casefold() == _letters(ending).casefold():
+            return None
+        if _is_number(_letters(after).casefold()) and not _STOP.search(numeral.text):
+            return None
     end = numeral.last + 1
     earliest = heard.times[numeral.first - 1]
     latest = heard.times[end] if end < len(heard.tokens) else math.inf

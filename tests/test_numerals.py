@@ -108,12 +108,38 @@ async def test_a_numeral_that_is_right_stays_as_it_is_written():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("text", ["Henry VIII was king", "THE XX CLUB", "Chapter twenty six Lysander", "and I did"])
+@pytest.mark.parametrize("text", ["Henry VIII was king", "THE XX CLUB", "CHAPTER I have just returned", "Chapter twenty six Lysander", "and I did"])
 async def test_words_that_are_no_heading_s_numeral_are_not_decoded_again(text):
     worker = _Worker()
     words = [("\u2581" + word, 0.4 * i) for i, word in enumerate(text.split())]
     [result] = await _heard([_file(54)], [words], worker, "parakeet-v3:int8")
     assert result.text == text and not worker.audio
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", ["six", "SIX", "Six,", "five"])
+async def test_a_number_the_piece_already_has_after_the_numeral_is_not_put_in_again(after):
+    piece = [("\u2581CHAPTER", 0.0), ("\u2581XX", 0.72), ("\u2581" + after, 1.04), ("\u2581Lysander", 1.84)]
+    [result] = await _heard([_file(54)], [piece], _Worker(SAID, SAID))
+    assert result.text == f"CHAPTER XX {after} Lysander"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", ["Five", "five"])
+async def test_a_number_that_opens_the_chapter_leaves_its_own_to_be_put_right(after):
+    piece = [("\u2581CHAPTER", 0.0), ("\u2581XX", 0.72), (".", 0.96), ("\u2581" + after, 1.84), ("\u2581men", 2.0)]
+    again = [*SAID[:4], ("\u2581Five", 1.84), ("\u2581men", 2.0)]
+    [result] = await _heard([_file(54)], [piece], _Worker(again, again))
+    assert result.text == f"CHAPTER twenty six. {after} men"
+
+
+@pytest.mark.asyncio
+async def test_a_chapter_opening_with_its_own_number_keeps_every_word():
+    # Jane Eyre: "Chapter five. Five o'clock had hardly struck".
+    piece = [("\u2581CHAPTER", 0.0), ("\u2581V", 0.6), ("\u2581FIVE", 1.2), ("\u2581O'CLOCK", 1.5)]
+    again = [("\u2581CHAPTER", 0.4), ("\u2581five", 1.0), ("\u2581Five", 1.6), ("\u2581o'clock", 1.9)]
+    [result] = await _heard([_file(54)], [piece], _Worker(again, again))
+    assert result.text == "CHAPTER V FIVE O'CLOCK"
 
 
 @pytest.mark.asyncio
@@ -211,10 +237,26 @@ async def test_issue_115_a_batch_has_the_number_that_was_said(request_115):
     ("text", "number"),
     [
         ("Chapter one hundred and twenty six Lysander", 126),
+        ("Chapter one hundred six Lysander", 106),
+        ("Chapter one hundred and Lysander", 100),
         ("Chapter five. Two towers", 5),
         ("Chapter 26 Lysander", 26),
         ("Chapter twenty-six and then", 26),
         ("Chapter twenty I was born", 20),
+        # It runs on into another number: which words are the chapter's?
+        ("Chapter five Five o'clock had struck", None),
+        ("Chapter five, Five o'clock had struck", None),
+        ("Chapter twenty, six men", None),
+        ("Chapter one eighteen oh one", None),
+        ("Chapter one 1801", None),
+        ("Chapter one oh six", None),
+        ("Chapter twenty hundred", None),
+        ("Chapter twenty twenty six", None),
+        ("Chapter 26.5 Lysander", None),
+        ("Chapter 5th Lysander", None),
+        ("Chapter nil Lysander", None),
+        ("Chapter one. 1801. I have", 1),
+        ("Chapter five. Five o'clock had struck", 5),
         ("Chapter XX Lysander", None),
         ("Chapter Lysander", None),
         ("Chapter", None),
